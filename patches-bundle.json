@@ -1,6 +1,6 @@
 {
-  "created_at": "2026-12-05T21:52:14",
-  "description": "## [1.1.0](https://github.com/gomelbelarus/zen-morphe-patches/compare/v1.0.0...v1.1.0) (2026-12-05)\n\n### ✨ New Features\n\n* AntiSplash patch — remove animated splash and its forced delay on cold start ([f62ac01](https://github.com/gomelbelarus/zen-morphe-patches/commit/f62ac01d6b9f622e664d8d9cfb8e83fe558960bf))",
+  "created_at": "2026-12-05T22:03:19",
+  "description": "## [1.1.0](https://github.com/gomelbelarus/zen-morphe-patches/compare/v1.0.0...v1.1.0) (2026-12-05)\n\n### ✨ New Features\n\n* AntiSplash patch — remove animated splash and its forced delay on cold start ([f62ac01](https://github.com/gomelbelarus/zen-morphe-patches/commit/f62ac01d6b9f622e664d8d9cfb8e83fe558960bf))\n\n### 🐛 Bug Fixes\n\n* Clean removes all languages except Russian and English ([25088e3](https://github.com/gomelbelarus/zen-morphe-patches/commit/25088e3664f9dc7a4ac98c48d26a2c955085023d))",
   "download_url": "https://github.com/gomelbelarus/zen-morphe-patches/releases/download/v1.1.0/patches-1.1.0.mpp",
   "signature_download_url": "",
   "version": "1.1.0",
