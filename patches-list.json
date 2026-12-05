@@ -1,6 +1,6 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "patches": [
     {
       "name": "AntiSplash",
@@ -141,6 +141,40 @@
     {
       "name": "Hide paid subscriptions",
       "description": "Убирает пункт «Платные подписки» из экрана настроек.",
+      "default": true,
+      "category": null,
+      "compatiblePackages": [
+        {
+          "packageName": "ru.zen.android",
+          "name": "Дзен",
+          "description": null,
+          "apkFileType": "APK",
+          "appIconColor": "#000000",
+          "signatures": null,
+          "formFactor": "MOBILE",
+          "targets": [
+            {
+              "version": "26.11.2",
+              "versionCodes": null,
+              "isExperimental": true,
+              "minSdk": null,
+              "description": null
+            },
+            {
+              "version": null,
+              "versionCodes": null,
+              "isExperimental": true,
+              "minSdk": null,
+              "description": null
+            }
+          ]
+        }
+      ],
+      "options": []
+    },
+    {
+      "name": "Remove VideoADS",
+      "description": "Убирает пустые серые блоки-заглушки рекламы (скелетоны «реклама загружается») под видео на экране просмотра и в лентах. Карточка рекламного места сразу удаляется из списка, а если всё же успела появиться — не рисует скелетон.",
       "default": true,
       "category": null,
       "compatiblePackages": [

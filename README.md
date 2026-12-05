@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/gomelbelarus/zen-morphe-patches/stargazers"><img src="https://img.shields.io/github/stars/gomelbelarus/zen-morphe-patches?label=STARS&style=flat-square&color=D4A72C" alt="Stars"></a>
-  <img src="https://img.shields.io/badge/PATCHES-8-D05A9B?style=flat-square" alt="Patches">
+  <img src="https://img.shields.io/badge/PATCHES-9-D05A9B?style=flat-square" alt="Patches">
   <img src="https://img.shields.io/badge/STATUS-EXPERIMENTAL-E5534B?style=flat-square" alt="Experimental">
 </p>
 
@@ -30,8 +30,8 @@
 (morphe-patcher 2.8.2, gradle-плагин `app.morphe.patches` 2.1.2). База — **Дзен 26.11.2 (310275130)**.
 Приложение удалено из Google Play, поэтому APK нужно брать из другого источника.
 
-Состоит из **8 патчей**: 5 функциональных (реклама, аналитика, рекламный ID, «Платные подписки»,
-заставка AntiSplash) и 3 очистных (Clean, Draeable clean, Ultra zip). Все места в коде находятся
+Состоит из **9 патчей**: 6 функциональных (реклама, заглушки рекламы под видео, аналитика,
+рекламный ID, «Платные подписки», заставка AntiSplash) и 3 очистных (Clean, Draeable clean, Ultra zip). Все места в коде находятся
 **фингерпринтами** (по строкам, именам исходных файлов и сигнатурам), а не по обфусцированным
 именам вроде `PP/i` или `HC/n`, поэтому патчи переживут обновления при небольших изменениях кода.
 
@@ -67,10 +67,10 @@ Morphe Manager сам скачивает последний релиз (`patches
 
 ## 🩹 Patches list
 
-> [v1.1.0 experimental](https://github.com/gomelbelarus/zen-morphe-patches/releases/tag/v1.1.0) · `main` · **8 patches** · [Full details](PATCHES.md)
+> [v1.2.0](https://github.com/gomelbelarus/zen-morphe-patches/releases/tag/v1.2.0) · `main` · **9 patches** · [Full details](PATCHES.md)
 
 <details>
-<summary><strong>Дзен</strong> · 8 patches</summary>
+<summary><strong>Дзен</strong> · 9 patches</summary>
 
 🎯 **Supported versions:**
 
@@ -85,6 +85,7 @@ Morphe Manager сам скачивает последний релиз (`patches
 | **Disable analytics** | Отключает отправку статистики AppMetrica (Яндекс) и трекер myTracker (VK). |
 | **Draeable clean** | Удаляет дубликаты графики разных плотностей (`ldpi`…`xxxhdpi`) в `drawable*`/`mipmap*` и оставляет `xxhdpi` (если `xxhdpi` нет — самый чёткий вариант). Векторы, `anydpi`, `nodpi` и ресурсы без плотности не трогаются. −1084 файла (~7,8 МБ). |
 | **Hide paid subscriptions** | Убирает пункт «Платные подписки» из экрана настроек. |
+| **Remove VideoADS** | Убирает пустые серые блоки-заглушки рекламы (скелетоны «реклама загружается»: серое превью, аватар и строки текста) под видео на экране просмотра и в лентах. Рекламное место (`AD_LOADING` / `AD_MT_LOADING`) сразу удаляется из списка штатным способом приложения, а если всё же успело появиться — вместо скелетона рисуется пустая полоска. |
 | **Remove ads** | Убирает рекламу: карточки в ленте и статьях, баннеры, межстраничную и видеорекламу (pre/mid-roll). Загрузка рекламы Яндекса (`loadAd`) отключена, запросы к рекламным сетям не отправляются. |
 | **Remove advertising ID permission** | Удаляет из `AndroidManifest.xml` разрешение `com.google.android.gms.permission.AD_ID` и разрешения Privacy Sandbox (`ACCESS_ADSERVICES_*`). |
 | **Ultra zip** | Сжимает нативные библиотеки (`.so`) в APK вместо хранения без сжатия: `android:extractNativeLibs="true"`, при установке Android распакует их сам. −~3 МБ. |
@@ -126,7 +127,7 @@ Morphe Manager сам скачивает последний релиз (`patches
 * Если после обновления «Дзен» патч падает с `PatchException` или с ошибкой фингерпринта,
   значит, код в этом месте изменился. Пришлите новый smali — поправлю.
 * Проверено: Дзен **26.11.2 (310275130)**, пакет `ru.zen.android`.
-  Применились все **8 патчей**, а изменения в dex, манифесте и ресурсах сверены вручную.
+  Применились все **9 патчей**, а изменения в dex, манифесте и ресурсах сверены вручную.
 * Патчи **Clean**, **Draeable clean** и **Ultra zip** — очистные. Папки `okhttp3/` и `org/` патч
   **Clean** не трогает: там список публичных суффиксов доменов OkHttp и данные парсера Markdown,
   без них возможны сбои в сети и при показе текста.
