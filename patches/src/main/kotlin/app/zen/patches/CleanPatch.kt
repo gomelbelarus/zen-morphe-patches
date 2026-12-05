@@ -40,6 +40,33 @@ private val REMOVED_COMPONENTS = setOf(
     "com.yandex.mobile.ads.features.debugpanel.data.local.DebugPanelFileProvider",
 )
 
+/** Языки, ресурсы которых остаются. Ресурсы без языка (res/values и т.д.) — русские — не трогаются. */
+private val KEPT_LANGUAGES = setOf("ru", "en")
+
+/** Регион-псевдолокаль для тестирования переводов (en-rXC), не нужна пользователям. */
+private val PSEUDO_REGIONS = setOf("XA", "XB", "XC")
+
+/**
+ * Язык и регион из имени папки ресурсов: values-uk → ("uk", null), values-en-rGB → ("en", "GB"),
+ * values-b+sr+Latn → ("sr", "Latn"), drawable-night → null.
+ */
+private fun localeOf(dir: String): Pair<String, String?>? {
+    val qualifiers = dir.split('-').drop(1)
+    for ((i, q) in qualifiers.withIndex()) {
+        if (q.startsWith("b+")) {
+            val parts = q.split('+')
+            return parts.getOrElse(1) { "" } to parts.getOrNull(2)
+        }
+        if (Regex("[a-z]{2,3}").matches(q) && q != "car") {
+            val region = qualifiers.getOrNull(i + 1)
+                ?.takeIf { Regex("r([A-Z]{2}|[0-9]{3})").matches(it) }
+                ?.substring(1)
+            return q to region
+        }
+    }
+    return null
+}
+
 /** Типы values-файлов, в которых есть записи monetization_ads_*. */
 private val VALUES_FILES = listOf("strings", "colors", "dimens", "integers", "bools", "drawables", "ids")
 
@@ -48,6 +75,7 @@ val cleanPatch = patch(
     name = "Clean",
     description = "Удаляет из APK лишнее: папку kotlin, библиотеки x86/x86_64, " +
         "служебные файлы в корне (*.properties, *.proto, DebugProbesKt.bin, kotlin-tooling-metadata.json), " +
+        "переводы на все языки, кроме русского и английского, " +
         "все ресурсы monetization_ads_* (файлы и записи) и компоненты SDK рекламы из манифеста. " +
         "Включает патч Remove ads.",
     default = true,
@@ -68,7 +96,21 @@ val cleanPatch = patch(
         rootFiles.forEach(::deleteResource)
         logger.info("Clean: removed ${rootFiles.size} root files")
 
-        // 3. Файлы monetization_ads_* (res/drawable*, layout, anim, font, raw ...).
+        // 3. Переводы на все языки, кроме русского и английского: папки values-uk, values-de,
+        //    drawable-kk ... Удаление values-файла очищает записи этой конфигурации в resources.arsc.
+        val localeFiles = listDecodableFiles("res").filter { path ->
+            val dir = path.removePrefix("res/").substringBefore('/')
+            val (language, region) = localeOf(dir) ?: return@filter false
+            language !in KEPT_LANGUAGES || region in PSEUDO_REGIONS
+        }
+        localeFiles.forEach(::deleteResource)
+        logger.info(
+            "Clean: removed ${localeFiles.size} files of " +
+                "${localeFiles.map { it.removePrefix("res/").substringBefore('/').substringAfter('-') }.toSet().size} " +
+                "language configurations",
+        )
+
+        // 4. Файлы monetization_ads_* (res/drawable*, layout, anim, font, raw ...).
         val monetizationFiles = listDecodableFiles("res")
             .filter { !it.startsWith("res/values") && it.substringAfterLast('/').startsWith(MONETIZATION_PREFIX) }
         monetizationFiles.forEach(::deleteResource)
@@ -77,7 +119,7 @@ val cleanPatch = patch(
             .filter { !it.startsWith("res/") && it.substringAfterLast('/').startsWith(MONETIZATION_PREFIX) }
             .forEach(::deleteResource)
 
-        // 4. Записи monetization_ads_* в values (строки, цвета, размеры, integer ...) во всех конфигурациях.
+        // 5. Записи monetization_ads_* в values (строки, цвета, размеры, integer ...) во всех конфигурациях.
         //    public.xml не трогаем: id остаются за пустыми записями, остальные ресурсы не сдвигаются.
         var removedValues = 0
         decode(*VALUES_FILES.map { "res/values*/$it.xml" }.toTypedArray())
@@ -94,7 +136,7 @@ val cleanPatch = patch(
             }
         logger.info("Clean: removed ${monetizationFiles.size} monetization_ads_ files and $removedValues values entries")
 
-        // 5. Компоненты рекламного SDK в манифесте.
+        // 6. Компоненты рекламного SDK в манифесте.
         document("AndroidManifest.xml").use { document ->
             val application = document.getElementsByTagName("application").item(0) as Element
             val children = application.childNodes

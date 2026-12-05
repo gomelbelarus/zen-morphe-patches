@@ -38,7 +38,7 @@
     },
     {
       "name": "Clean",
-      "description": "Удаляет из APK лишнее: папку kotlin, библиотеки x86/x86_64, служебные файлы в корне (*.properties, *.proto, DebugProbesKt.bin, kotlin-tooling-metadata.json), все ресурсы monetization_ads_* (файлы и записи) и компоненты SDK рекламы из манифеста. Включает патч Remove ads.",
+      "description": "Удаляет из APK лишнее: папку kotlin, библиотеки x86/x86_64, служебные файлы в корне (*.properties, *.proto, DebugProbesKt.bin, kotlin-tooling-metadata.json), переводы на все языки, кроме русского и английского, все ресурсы monetization_ads_* (файлы и записи) и компоненты SDK рекламы из манифеста. Включает патч Remove ads.",
       "default": true,
       "category": null,
       "compatiblePackages": [
