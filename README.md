@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/gomelbelarus/zen-morphe-patches/stargazers"><img src="https://img.shields.io/github/stars/gomelbelarus/zen-morphe-patches?label=STARS&style=flat-square&color=D4A72C" alt="Stars"></a>
-  <img src="https://img.shields.io/badge/PATCHES-7-D05A9B?style=flat-square" alt="Patches">
+  <img src="https://img.shields.io/badge/PATCHES-8-D05A9B?style=flat-square" alt="Patches">
   <img src="https://img.shields.io/badge/STATUS-EXPERIMENTAL-E5534B?style=flat-square" alt="Experimental">
 </p>
 
@@ -30,13 +30,13 @@
 (morphe-patcher 2.8.2, gradle-плагин `app.morphe.patches` 2.1.2). База — **Дзен 26.11.2 (310275130)**.
 Приложение удалено из Google Play, поэтому APK нужно брать из другого источника.
 
-Состоит из **7 патчей**: 4 функциональных (реклама, аналитика, рекламный ID, «Платные подписки»)
-и 3 очистных (Clean, Draeable clean, Ultra zip). Все места в коде находятся
+Состоит из **8 патчей**: 5 функциональных (реклама, аналитика, рекламный ID, «Платные подписки»,
+заставка AntiSplash) и 3 очистных (Clean, Draeable clean, Ultra zip). Все места в коде находятся
 **фингерпринтами** (по строкам, именам исходных файлов и сигнатурам), а не по обфусцированным
 именам вроде `PP/i` или `HC/n`, поэтому патчи переживут обновления при небольших изменениях кода.
 
 > [!WARNING]
-> **Версия 1.0.0 — experimental.** Все патчи помечены как экспериментальные: в Morphe Manager
+> **Версии 1.x — experimental.** Все патчи помечены как экспериментальные: в Morphe Manager
 > у них значок «Экспериментальный». Патчи применяются без ошибок, а результат проверен
 > разбором APK. Однако на устройстве сборка ещё не обкатана.
 
@@ -67,10 +67,10 @@ Morphe Manager сам скачивает последний релиз (`patches
 
 ## 🩹 Patches list
 
-> [v1.0.0 experimental](https://github.com/gomelbelarus/zen-morphe-patches/releases/tag/v1.0.0) · `main` · **7 patches** · [Full details](PATCHES.md)
+> [v1.1.0 experimental](https://github.com/gomelbelarus/zen-morphe-patches/releases/tag/v1.1.0) · `main` · **8 patches** · [Full details](PATCHES.md)
 
 <details>
-<summary><strong>Дзен</strong> · 7 patches</summary>
+<summary><strong>Дзен</strong> · 8 patches</summary>
 
 🎯 **Supported versions:**
 
@@ -80,6 +80,7 @@ Morphe Manager сам скачивает последний релиз (`patches
 
 | 💊 Patch | 📜 Description |
 | --- | --- |
+| **AntiSplash** | Убирает заставку с анимацией (видео `splash_low_res.mp4` / анимация логотипа), которая появляется при запуске после выгрузки приложения из памяти, и искусственную задержку «длительность анимации + 1,5 с». Лента открывается сразу после загрузки приложения; пока оно загружается, виден только статичный фон окна. Видео заставки (~0,85 МБ) удаляется из APK. |
 | **Clean** | Удаляет из APK папку `kotlin/`, библиотеки `lib/x86` и `lib/x86_64`, служебные файлы в корне (`*.properties`, `*.proto`, `DebugProbesKt.bin`, `kotlin-tooling-metadata.json`), все ресурсы `monetization_ads_*` (158 файлов + 100 записей values во всех языках). Также убирает из манифеста компоненты SDK Яндекс Рекламы: `AdActivity`, `YandexAdsInitializeProvider`, `IntegrationInspectorActivity`, `DebugPanelFileProvider`. Автоматически включает **Remove ads**. |
 | **Disable analytics** | Отключает отправку статистики AppMetrica (Яндекс) и трекер myTracker (VK). |
 | **Draeable clean** | Удаляет дубликаты графики разных плотностей (`ldpi`…`xxxhdpi`) в `drawable*`/`mipmap*` и оставляет `xxhdpi` (если `xxhdpi` нет — самый чёткий вариант). Векторы, `anydpi`, `nodpi` и ресурсы без плотности не трогаются. −1084 файла (~7,8 МБ). |
@@ -90,7 +91,7 @@ Morphe Manager сам скачивает последний релиз (`patches
 
 </details>
 
-> Размер APK: оригинал **58,2 МБ** → со всеми патчами **44,2 МБ**.
+> Размер APK: оригинал **58,2 МБ** → со всеми патчами **43,7 МБ**.
 
 ## 🛠 Building the `.mpp`
 
@@ -125,7 +126,7 @@ Morphe Manager сам скачивает последний релиз (`patches
 * Если после обновления «Дзен» патч падает с `PatchException` или с ошибкой фингерпринта,
   значит, код в этом месте изменился. Пришлите новый smali — поправлю.
 * Проверено: Дзен **26.11.2 (310275130)**, пакет `ru.zen.android`.
-  Применились все **7 патчей**, а изменения в dex, манифесте и ресурсах сверены вручную.
+  Применились все **8 патчей**, а изменения в dex, манифесте и ресурсах сверены вручную.
 * Патчи **Clean**, **Draeable clean** и **Ultra zip** — очистные. Папки `okhttp3/` и `org/` патч
   **Clean** не трогает: там список публичных суффиксов доменов OkHttp и данные парсера Markdown,
   без них возможны сбои в сети и при показе текста.
@@ -136,5 +137,8 @@ Morphe Manager сам скачивает последний релиз (`patches
 * **Ultra zip:** `resources.arsc` обязан храниться несжатым (иначе Android 11+ не установит APK),
   а уровень сжатия задаёт сам патчер. Сжатые `.so` при установке распаковываются, поэтому
   на устройстве приложение займёт примерно на 4 МБ больше. Это плата за меньший APK.
+* **AntiSplash:** системную заставку Android 12+ (значок приложения на тёмном фоне) отключить
+  нельзя — её рисует сама система до запуска приложения. Патч убирает именно анимированную
+  заставку приложения и ожидание её окончания.
 * Пропатченный APK подписывается ключом Morphe Manager. Если «Дзен» уже установлен с подписью
   оригинала, его нужно сначала удалить.

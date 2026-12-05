@@ -1,6 +1,6 @@
 # Patches
 
-> Generated from `patches-list.json` — **v1.0.0** (`main`) · **7 patches** across **1 app** · back to [README](README.md)
+> Generated from `patches-list.json` — **v1.1.0** (`main`) · **8 patches** across **1 app** · back to [README](README.md)
 
 ---
 
@@ -10,6 +10,7 @@
 
 | Patch | Details |
 |---|---|
+| **AntiSplash** | Убирает заставку с анимацией (видео/анимация логотипа), которая показывается при запуске приложения после выгрузки из памяти, и искусственную задержку «длительность анимации + 1,5 с». Лента открывается сразу, как только приложение загрузилось; пока идёт загрузка, виден только статичный фон окна. Видео заставки удаляется из APK. |
 | **Clean** | Удаляет из APK лишнее: папку kotlin, библиотеки x86/x86_64, служебные файлы в корне (*.properties, *.proto, DebugProbesKt.bin, kotlin-tooling-metadata.json), все ресурсы monetization_ads_* (файлы и записи) и компоненты SDK рекламы из манифеста. Включает патч Remove ads. |
 | **Disable analytics** | Отключает отправку статистики AppMetrica (Яндекс) и трекер myTracker (VK). |
 | **Draeable clean** | Удаляет дубликаты графики разных плотностей (ldpi…xxxhdpi) в drawable и mipmap, оставляя xxhdpi. Если варианта xxhdpi нет — остаётся самый чёткий из имеющихся. Векторная графика и ресурсы без плотности не затрагиваются. |
