@@ -1,0 +1,21 @@
+# Patches
+
+> Generated from `patches-list.json` — **v1.0.0** (`main`) · **7 patches** across **1 app** · back to [README](README.md)
+
+---
+
+## Дзен (ru.zen.android)
+
+**Supported versions:** `experimental 26.11.2`
+
+| Patch | Details |
+|---|---|
+| **Clean** | Удаляет из APK лишнее: папку kotlin, библиотеки x86/x86_64, служебные файлы в корне (*.properties, *.proto, DebugProbesKt.bin, kotlin-tooling-metadata.json), все ресурсы monetization_ads_* (файлы и записи) и компоненты SDK рекламы из манифеста. Включает патч Remove ads. |
+| **Disable analytics** | Отключает отправку статистики AppMetrica (Яндекс) и трекер myTracker (VK). |
+| **Draeable clean** | Удаляет дубликаты графики разных плотностей (ldpi…xxxhdpi) в drawable и mipmap, оставляя xxhdpi. Если варианта xxhdpi нет — остаётся самый чёткий из имеющихся. Векторная графика и ресурсы без плотности не затрагиваются. |
+| **Hide paid subscriptions** | Убирает пункт «Платные подписки» из экрана настроек. |
+| **Remove ads** | Убирает рекламу: карточки в ленте и статьях, баннеры, межстраничную и видеорекламу (pre/mid-roll). Запросы к рекламным сетям не отправляются. |
+| **Remove advertising ID permission** | Удаляет из AndroidManifest.xml разрешение com.google.android.gms.permission.AD_ID (и разрешения Privacy Sandbox для рекламы, если они есть). |
+| **Ultra zip** | Уменьшает размер готового APK: нативные библиотеки (.so) сжимаются, а не хранятся несжатыми (android:extractNativeLibs=true, при установке Android распакует их сам). resources.arsc сжать нельзя — Android 11+ не установит такой APK. |
+
+---
