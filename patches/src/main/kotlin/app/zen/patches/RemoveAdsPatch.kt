@@ -27,7 +27,9 @@ private val YANDEX_AD_LOADERS = listOf(
 val removeAdsPatch = patch(
     name = "Remove ads",
     description = "Убирает рекламу: карточки в ленте и статьях, баннеры, межстраничную " +
-        "и видеорекламу (pre/mid-roll). Запросы к рекламным сетям не отправляются.",
+        "и видеорекламу (pre/mid-roll), а также рекламу Яндекса (РСЯ, ADFOX) на веб-страницах внутри " +
+        "приложения (m.dzen.ru во встроенном браузере, вкладка «Главное»). Запросы к рекламным сетям " +
+        "не отправляются.",
     default = true,
 ) {
     compatibleWith(ZEN_COMPATIBILITY)
@@ -114,7 +116,12 @@ val removeAdsPatch = patch(
             )
         }
 
-        // 6. Подстраховка на уровне SDK Яндекс Рекламы: loadAd ничего не делает.
+        // 6. Веб-страницы внутри приложения (m.dzen.ru во встроенном браузере, вкладка «Главное»,
+        //    лонгриды, виджеты): запросы к РСЯ, ADFOX, VK Рекламе и т. п. получают пустой ответ.
+        val webClients = blockWebViewAds()
+        println("INFO: Remove ads: web ad blocking added to $webClients WebViewClient classes")
+
+        // 7. Подстраховка на уровне SDK Яндекс Рекламы: loadAd ничего не делает.
         YANDEX_AD_LOADERS.forEach { type ->
             mutableClassDefByOrNull(type)?.methods
                 ?.filter { it.name == "loadAd" && it.returnType == "V" && it.implementation != null }

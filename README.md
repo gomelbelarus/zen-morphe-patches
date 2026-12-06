@@ -67,7 +67,7 @@ Morphe Manager сам скачивает последний релиз (`patches
 
 ## 🩹 Patches list
 
-> [v1.2.0](https://github.com/gomelbelarus/zen-morphe-patches/releases/tag/v1.2.0) · `main` · **9 patches** · [Full details](PATCHES.md)
+> [v1.2.1](https://github.com/gomelbelarus/zen-morphe-patches/releases/tag/v1.2.1) · `main` · **9 patches** · [Full details](PATCHES.md)
 
 <details>
 <summary><strong>Дзен</strong> · 9 patches</summary>
@@ -86,7 +86,7 @@ Morphe Manager сам скачивает последний релиз (`patches
 | **Draeable clean** | Удаляет дубликаты графики разных плотностей (`ldpi`…`xxxhdpi`) в `drawable*`/`mipmap*` и оставляет `xxhdpi` (если `xxhdpi` нет — самый чёткий вариант). Векторы, `anydpi`, `nodpi` и ресурсы без плотности не трогаются. −1084 файла (~7,8 МБ). |
 | **Hide paid subscriptions** | Убирает пункт «Платные подписки» из экрана настроек. |
 | **Remove VideoADS** | Убирает пустые серые блоки-заглушки рекламы (скелетоны «реклама загружается»: серое превью, аватар и строки текста) под видео на экране просмотра и в лентах. Рекламное место (`AD_LOADING` / `AD_MT_LOADING`) сразу удаляется из списка штатным способом приложения, а если всё же успело появиться — вместо скелетона рисуется пустая полоска. |
-| **Remove ads** | Убирает рекламу: карточки в ленте и статьях, баннеры, межстраничную и видеорекламу (pre/mid-roll). Загрузка рекламы Яндекса (`loadAd`) отключена, запросы к рекламным сетям не отправляются. |
+| **Remove ads** | Убирает рекламу: карточки в ленте и статьях, баннеры, межстраничную и видеорекламу (pre/mid-roll). Загрузка рекламы Яндекса (`loadAd`) отключена, запросы к рекламным сетям не отправляются. **Реклама Яндекса на веб-страницах внутри приложения** (m.dzen.ru во встроенном браузере, вкладка «Главное», лонгриды, виджеты — в т. ч. полноэкранная `adfox_fullscreen`): во всех `WebViewClient` приложения запросы к РСЯ (`yandex.ru/ads/system/context.js`, `an.yandex.ru`, `yabs`), ADFOX, VK Рекламе, туннелям антиадблока и рекламной статистике получают пустой ответ, а рекламные карточки веб-ленты (`card-rtb`) и их серые заглушки скрываются CSS. |
 | **Remove advertising ID permission** | Удаляет из `AndroidManifest.xml` разрешение `com.google.android.gms.permission.AD_ID` и разрешения Privacy Sandbox (`ACCESS_ADSERVICES_*`). |
 | **Ultra zip** | Сжимает нативные библиотеки (`.so`) в APK вместо хранения без сжатия: `android:extractNativeLibs="true"`, при установке Android распакует их сам. −~3 МБ. |
 

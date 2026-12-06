@@ -1,6 +1,6 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "patches": [
     {
       "name": "AntiSplash",
@@ -208,7 +208,7 @@
     },
     {
       "name": "Remove ads",
-      "description": "Убирает рекламу: карточки в ленте и статьях, баннеры, межстраничную и видеорекламу (pre/mid-roll). Запросы к рекламным сетям не отправляются.",
+      "description": "Убирает рекламу: карточки в ленте и статьях, баннеры, межстраничную и видеорекламу (pre/mid-roll), а также рекламу Яндекса (РСЯ, ADFOX) на веб-страницах внутри приложения (m.dzen.ru во встроенном браузере, вкладка «Главное»). Запросы к рекламным сетям не отправляются.",
       "default": true,
       "category": null,
       "compatiblePackages": [
