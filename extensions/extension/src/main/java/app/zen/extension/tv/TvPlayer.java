@@ -221,22 +221,7 @@ public final class TvPlayer {
                         });
                         return;
                     }
-                    if (volume <= 0.01f) return; // беззвучный автоплей в ленте
-                    if (currentMediaItem == null) return;
-                    final Uri uri = findUri(currentMediaItem.invoke(player), 3);
-                    if (uri == null) {
-                        Log.w(TvMode.TAG, "no stream uri");
-                        return;
-                    }
-                    TvMode.MAIN.post(new Runnable() {
-                        @Override public void run() {
-                            try {
-                                openExternal(player, uri);
-                            } catch (Throwable t) {
-                                Log.e(TvMode.TAG, "external", t);
-                            }
-                        }
-                    });
+                    resolveAndOpen(player, "play");
                 } catch (Throwable t) {
                     Log.e(TvMode.TAG, "external check", t);
                 }
@@ -244,18 +229,84 @@ public final class TvPlayer {
         }, 700);
     }
 
-    private static void openExternal(final Object player, Uri uri) {
+    /** На потоке плеера: ссылка на поток из MediaItem → открыть в стороннем плеере (на главном потоке). */
+    private static void resolveAndOpen(final Object player, final String why) {
+        try {
+            if (currentMediaItem == null) {
+                TvLog.add("Плеер (" + why + "): не найден метод MediaItem");
+                return;
+            }
+            Object item = currentMediaItem.invoke(player);
+            final Uri uri = findUri(item, 3);
+            final String mime = findMime(item, 3);
+            if (uri == null) {
+                TvLog.add("Плеер (" + why + "): нет ссылки на поток в " + (item == null ? "null" : item.getClass().getName()));
+                return;
+            }
+            TvMode.MAIN.post(new Runnable() {
+                @Override public void run() {
+                    try {
+                        openExternal(player, uri, mime, why);
+                    } catch (Throwable t) {
+                        Log.e(TvMode.TAG, "external", t);
+                        TvLog.add("Плеер: ошибка " + t);
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            TvLog.add("Плеер (" + why + "): ошибка " + t);
+        }
+    }
+
+    /** MIME-тип потока (localConfiguration.mimeType): строка вида application/… или video/…. */
+    private static String findMime(Object o, int depth) {
+        if (o == null || depth == 0 || o instanceof String || o.getClass().isArray()) return null;
+        for (Class<?> c = o.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Field f : c.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive()) continue;
+                try {
+                    f.setAccessible(true);
+                    Object v = f.get(o);
+                    if (v instanceof String) {
+                        String str = (String) v;
+                        if (str.startsWith("application/") || str.startsWith("video/")) return str;
+                    } else if (v != null && !(v instanceof Uri) && !v.getClass().getName().startsWith("java.")
+                            && !v.getClass().getName().startsWith("android.")) {
+                        String m = findMime(v, depth - 1);
+                        if (m != null) return m;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void openExternal(final Object player, Uri uri, String mime, String why) {
         Activity activity = TvMode.resumedActivity();
         if (activity == null) return;
         View decor = activity.getWindow().peekDecorView();
-        if (decor == null || findShown(decor, SHORTS_VIEWER) != null) return; // «Ролики» — во встроенном
-        if (largestVideo(decor, null) < 0.2f) return; // видео не на экране (фоновое воспроизведение)
+        if (decor == null) return;
+        // Экран видео «Дзена» (слот поверх вкладок) или — как раньше — крупное видео со звуком вне лент.
+        boolean viewer = largestVideo(decor, null) >= 0.2f;
+        boolean loud = volume > 0.01f && shareOf(decor, largestVideoView(decor)) >= 0.2f
+                && shortsOnScreen(decor) == null && !insideTabs(decor, largestVideoView(decor));
+        if (viewer && shortsIn(videoScope(decor)) != null) {
+            TvLog.add("Плеер (" + why + "): «Ролики» — встроенный плеер");
+            return;
+        }
+        if (!viewer && !loud) {
+            TvLog.add("Плеер (" + why + "): видео не открыто (громкость " + Math.round(volume * 100) + "%)");
+            return;
+        }
         String s = uri.toString();
         long now = SystemClock.uptimeMillis();
         if (now < suppressExternalUntil && s.equals(lastExternalUri)) return;
 
-        Intent intent = TvSettings.playerIntent(activity, uri);
+        Intent intent = TvSettings.playerIntent(activity, uri, mime);
         if (intent == null) return; // выбран встроенный плеер
+        TvLog.add("Плеер (" + why + "): открываю " + describe(intent) + ", " + (mime == null ? "" : mime + ", ")
+                + (s.length() > 70 ? s.substring(0, 70) + "…" : s));
         onPlayer(new Runnable() {
             @Override public void run() { invoke(pauseMethod, player); }
         });
@@ -265,6 +316,7 @@ public final class TvPlayer {
             suppressExternalUntil = now + 15_000;
             closeViewerOnReturn = true;
         } catch (ActivityNotFoundException e) {
+            TvLog.add("Плеер: приложение не найдено — " + e.getMessage());
             Toast.makeText(activity, "Нет приложения для воспроизведения видео — используется встроенный плеер",
                     Toast.LENGTH_LONG).show();
             onPlayer(new Runnable() {
@@ -272,7 +324,59 @@ public final class TvPlayer {
             });
         } catch (Throwable t) {
             Log.e(TvMode.TAG, "external start", t);
+            TvLog.add("Плеер: не запустился — " + t);
         }
+    }
+
+    private static String describe(Intent intent) {
+        if (intent.getComponent() != null) return intent.getComponent().getPackageName();
+        return Intent.ACTION_CHOOSER.equals(intent.getAction()) ? "выбор приложения" : "приложение по умолчанию";
+    }
+
+    // ---------- экран видео открылся ----------
+
+    private static boolean viewerWasOpen;
+
+    /**
+     * Из слушателя разметки окна. «Дзен» может перенести видео из ленты на экран видео, не начиная
+     * воспроизведение заново (setPlayWhenReady не вызывается), поэтому открытие экрана видео
+     * отслеживается и по разметке.
+     */
+    static void onLayout(final View decor) {
+        if (TvMode.videoViewerId == 0) return;
+        View slot = decor.findViewById(TvMode.videoViewerId);
+        boolean open = false;
+        if (slot instanceof ViewGroup && ((ViewGroup) slot).getChildCount() > 0 && slot.isShown()) {
+            open = largestVideo(decor, null) >= 0.2f;
+        }
+        if (open == viewerWasOpen) return;
+        viewerWasOpen = open;
+        if (!open) return;
+        TvMode.MAIN.postDelayed(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (!viewerWasOpen) return;
+                    final Object player = active.get();
+                    if (player == null) {
+                        TvLog.add("Экран видео открыт, плеер ещё не известен");
+                        return;
+                    }
+                    if (shortsIn(videoScope(decor)) != null) return;
+                    if (!TvSettings.useExternalPlayer(TvMode.app())) {
+                        maybeFullscreen(player);
+                        return;
+                    }
+                    onPlayer(new Runnable() {
+                        @Override public void run() {
+                            refreshOnPlayerThread(player);
+                            resolveAndOpen(player, "экран видео");
+                        }
+                    });
+                } catch (Throwable t) {
+                    Log.e(TvMode.TAG, "viewer open", t);
+                }
+            }
+        }, 900);
     }
 
     /** Возврат из стороннего плеера: закрыть экран видео в «Дзене», если он ещё открыт. */
@@ -313,9 +417,9 @@ public final class TvPlayer {
     private static void maybeFullscreen(Object player) {
         if (fullscreenDoneFor == player) return;
         Activity activity = TvMode.resumedActivity();
-        if (activity == null || volume <= 0.01f) return;
+        if (activity == null) return;
         View decor = activity.getWindow().peekDecorView();
-        if (decor == null || findShown(decor, SHORTS_VIEWER) != null) return;
+        if (decor == null || largestVideo(decor, null) < 0.2f || shortsIn(videoScope(decor)) != null) return;
         fullscreenDoneFor = player;
         Configuration cfg = new Configuration(activity.getResources().getConfiguration());
         cfg.orientation = Configuration.ORIENTATION_LANDSCAPE;
@@ -346,9 +450,8 @@ public final class TvPlayer {
         if (player == null) return false;
         syncRefresh(player);
         if (!playWhenReady && SystemClock.uptimeMillis() - lastPlayAt > 30 * 60_000L) return false;
-        if (volume <= 0.01f) return false;
-        if (findShown(root, SHORTS_VIEWER) != null) return false;
-        return largestVideo(root, null) >= 0.45f;
+        if (largestVideo(root, null) < 0.45f) return false;
+        return shortsIn(videoScope(root)) == null;
     }
 
     /** Кнопки пульта в открытом плеере. Возвращает true, если кнопка обработана. */
@@ -460,6 +563,36 @@ public final class TvPlayer {
         return null;
     }
 
+    /** «Ролики» внутри view (null — нет). */
+    static View shortsIn(View scope) {
+        return scope == null ? null : findShown(scope, SHORTS_VIEWER);
+    }
+
+    /** «Ролики» видны на экране (вкладка «Ролики» может оставаться в иерархии за другими вкладками). */
+    static View shortsOnScreen(View root) {
+        View v = findShown(root, SHORTS_VIEWER);
+        return v != null && shareOf(root, v) >= 0.3f ? v : null;
+    }
+
+    /** Видео внутри вкладок (лента), а не на экране видео. */
+    private static boolean insideTabs(View root, View video) {
+        if (video == null || TvMode.tabNavContainerId == 0) return false;
+        View tabs = root.findViewById(TvMode.tabNavContainerId);
+        for (View v = video; v != null; v = v.getParent() instanceof View ? (View) v.getParent() : null) {
+            if (v == tabs) return true;
+        }
+        return false;
+    }
+
+    /** Доля окна, которую занимает видимая часть view. */
+    static float shareOf(View root, View v) {
+        if (v == null) return 0f;
+        Rect r = new Rect();
+        if (!v.getGlobalVisibleRect(r)) return 0f;
+        float area = (float) root.getWidth() * root.getHeight();
+        return area <= 0 ? 0f : r.width() * (float) r.height() / area;
+    }
+
     /**
      * Где искать открытый плеер: экран видео «Дзена» открывается в слоте video_viewer_container поверх
      * вкладок. Видео в лентах (внутри вкладок) плеером не считаются. В других активити — всё окно.
@@ -477,12 +610,7 @@ public final class TvPlayer {
     static float largestVideo(View root, View[] out) {
         View scope = videoScope(root);
         if (scope == null) return 0f;
-        View v = largestVideoView(scope);
-        if (v == null) return 0f;
-        Rect r = new Rect();
-        if (!v.getGlobalVisibleRect(r)) return 0f;
-        float area = (float) root.getWidth() * root.getHeight();
-        return area <= 0 ? 0f : r.width() * (float) r.height() / area;
+        return shareOf(root, largestVideoView(scope));
     }
 
     static View largestVideoView(View root) {

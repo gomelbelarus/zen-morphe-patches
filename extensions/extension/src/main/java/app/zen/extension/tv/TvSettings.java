@@ -25,20 +25,26 @@ import java.util.List;
  * «Настройки TV» (последний пункт бокового столбца вкладок):
  * <ul>
  *   <li>плеер для видео — встроенный, «спрашивать каждый раз» или конкретное приложение (VLC, MX Player…);</li>
- *   <li>запрос разрешений (геолокация, медиа, уведомления, камера, микрофон);</li>
- *   <li>системные настройки приложения — если телевизор не показывает окно разрешений.</li>
+ *   <li>системные настройки приложения (разрешения);</li>
+ *   <li>журнал TV mode — для отчёта, если что-то не работает.</li>
  * </ul>
+ * Разрешения запрашиваются сами при первом запуске (см. {@link #onFirstResume(Activity)}).
  */
 final class TvSettings {
     private static final String PREFS = "zen_tv_mode";
     private static final String KEY_PLAYER = "player";
-    private static final String KEY_PERMISSIONS_ASKED = "permissions_asked";
+    private static final String KEY_PERMISSIONS_DONE = "permissions_done";
+    private static final String KEY_PERMISSIONS_ATTEMPTS = "permissions_attempts";
+    private static final String KEY_PERMISSIONS_UI_SEEN = "permissions_ui_seen";
+    private static final int MAX_ATTEMPTS = 3;
     static final String PLAYER_INTERNAL = "internal";
     static final String PLAYER_ASK = "ask";
     private static final int PERMISSION_REQUEST = 0x5A7;
 
     private static long permissionRequestAt;
     private static boolean pausedSinceRequest;
+    private static boolean firstResumeScheduled;
+    private static String[] lastRequested;
 
     private TvSettings() {}
 
@@ -55,11 +61,11 @@ final class TvSettings {
     }
 
     /** Intent для стороннего плеера или null, если выбран встроенный. */
-    static Intent playerIntent(Context c, Uri uri) {
+    static Intent playerIntent(Context c, Uri uri, String mimeType) {
         String choice = player(c);
         if (PLAYER_INTERNAL.equals(choice)) return null;
         Intent view = new Intent(Intent.ACTION_VIEW);
-        view.setDataAndType(uri, mime(uri));
+        view.setDataAndType(uri, mimeType != null ? mimeType : mime(uri));
         view.putExtra("title", "Дзен");
         view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         if (!PLAYER_ASK.equals(choice)) {
@@ -67,6 +73,10 @@ final class TvSettings {
             if (cn != null) {
                 Intent direct = new Intent(view).setComponent(cn);
                 if (c.getPackageManager().resolveActivity(direct, 0) != null) return direct;
+                // Плеер не принимает такой тип — пробуем общий video/*, затем без типа.
+                Intent generic = new Intent(direct).setDataAndType(uri, "video/*");
+                if (c.getPackageManager().resolveActivity(generic, 0) != null) return generic;
+                TvLog.add("Выбранный плеер " + cn.getPackageName() + " недоступен — показываю выбор");
             }
         }
         Intent chooser = Intent.createChooser(view, "Открыть видео в…");
@@ -130,8 +140,8 @@ final class TvSettings {
         try {
             String[] items = {
                     "Плеер для видео: " + playerLabel(activity),
-                    "Запросить разрешения (геолокация, медиа, уведомления…)",
                     "Разрешения в настройках Android",
+                    "Журнал TV mode (для отчёта об ошибке)",
             };
             new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                     .setTitle("Настройки TV")
@@ -139,8 +149,8 @@ final class TvSettings {
                         @Override public void onClick(DialogInterface dialog, int which) {
                             try {
                                 if (which == 0) choosePlayer(activity);
-                                else if (which == 1) requestPermissions(activity, true);
-                                else openAppSettings(activity);
+                                else if (which == 1) openAppSettings(activity);
+                                else showLog(activity);
                             } catch (Throwable t) {
                                 Log.e(TvMode.TAG, "settings action", t);
                             }
@@ -173,6 +183,7 @@ final class TvSettings {
                 .setSingleChoiceItems(labels.toArray(new CharSequence[0]), checked, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
                         prefs(activity).edit().putString(KEY_PLAYER, values.get(which)).apply();
+                        TvLog.add("Плеер выбран: " + values.get(which));
                         dialog.dismiss();
                     }
                 })
@@ -196,36 +207,101 @@ final class TvSettings {
             wanted.add("android.permission.CAMERA");
             wanted.add("android.permission.RECORD_AUDIO");
         }
+        List<String> declared = new ArrayList<>();
+        try {
+            String[] req = a.getPackageManager().getPackageInfo(a.getPackageName(), PackageManager.GET_PERMISSIONS)
+                    .requestedPermissions;
+            if (req != null) Collections.addAll(declared, req);
+        } catch (Throwable ignored) {
+        }
         List<String> missing = new ArrayList<>();
         for (String p : wanted) {
+            if (!declared.isEmpty() && !declared.contains(p)) continue; // нет в манифесте — система откажет молча
             if (a.checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) missing.add(p);
         }
         return missing.toArray(new String[0]);
     }
 
-    static void requestPermissions(Activity activity, boolean all) {
-        String[] missing = missingPermissions(activity, all);
-        if (missing.length == 0) {
-            if (all) Toast.makeText(activity, "Все разрешения уже выданы", Toast.LENGTH_SHORT).show();
-            return;
+    private static void showLog(Activity activity) {
+        new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Журнал TV mode")
+                .setMessage(TvLog.dump())
+                .setPositiveButton("Закрыть", null)
+                .show();
+    }
+
+    /**
+     * Первый запуск на телевизоре: запросить разрешения (геолокация, медиа, уведомления, камера, микрофон).
+     * Если запрос не дошёл до пользователя (например, «Дзен» в тот же момент показал свой запрос), он
+     * повторяется при следующих запусках, но не больше {@link #MAX_ATTEMPTS} раз. Если телевизор вообще
+     * не показывает окно разрешений — предлагается открыть настройки приложения.
+     */
+    static void onFirstResume(final Activity activity) {
+        final SharedPreferences p = prefs(activity);
+        if (p.getBoolean(KEY_PERMISSIONS_DONE, false)) return;
+        // Итог прошлого запроса: каждое разрешение выдано или пользователь его видел и отказал.
+        if (lastRequested != null && pausedSinceRequest) {
+            p.edit().putBoolean(KEY_PERMISSIONS_UI_SEEN, true).apply();
+            boolean answered = true;
+            for (String perm : lastRequested) {
+                if (activity.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED
+                        && !activity.shouldShowRequestPermissionRationale(perm)) answered = false;
+            }
+            lastRequested = null;
+            if (answered) {
+                p.edit().putBoolean(KEY_PERMISSIONS_DONE, true).apply();
+                TvLog.add("Разрешения: запрос показан");
+                return;
+            }
         }
+        if (firstResumeScheduled || lastRequested != null) return;
+        firstResumeScheduled = true;
+        TvMode.MAIN.postDelayed(new Runnable() {
+            @Override public void run() {
+                firstResumeScheduled = false;
+                try {
+                    if (activity.isFinishing() || TvMode.resumedActivity() != activity) return;
+                    String[] missing = missingPermissions(activity, true);
+                    int attempts = p.getInt(KEY_PERMISSIONS_ATTEMPTS, 0);
+                    if (missing.length == 0 || attempts >= MAX_ATTEMPTS) {
+                        p.edit().putBoolean(KEY_PERMISSIONS_DONE, true).apply();
+                        return;
+                    }
+                    p.edit().putInt(KEY_PERMISSIONS_ATTEMPTS, attempts + 1).apply();
+                    request(activity, missing, attempts + 1 >= 2 && !p.getBoolean(KEY_PERMISSIONS_UI_SEEN, false));
+                } catch (Throwable t) {
+                    Log.e(TvMode.TAG, "permissions", t);
+                }
+            }
+        }, 3000);
+    }
+
+    private static void request(final Activity activity, String[] missing, final boolean offerSettings) {
         permissionRequestAt = SystemClock.uptimeMillis();
         pausedSinceRequest = false;
+        lastRequested = missing;
+        TvLog.add("Разрешения: запрашиваю " + missing.length);
         activity.requestPermissions(missing, PERMISSION_REQUEST);
-        // Некоторые телевизоры не показывают системное окно разрешений: тогда активити не уходит
-        // на паузу, и мы открываем системные настройки приложения.
-        final Activity a = activity;
-        final boolean explicit = all;
+        // Некоторые телевизоры не показывают системное окно разрешений: активити не уходит на паузу.
         TvMode.MAIN.postDelayed(new Runnable() {
             @Override public void run() {
                 try {
-                    if (pausedSinceRequest || a.isFinishing()) return;
-                    if (missingPermissions(a, explicit).length == 0) return;
-                    if (explicit) {
-                        Toast.makeText(a, "Телевизор не показал окно разрешений — откройте «Разрешения» в настройках",
-                                Toast.LENGTH_LONG).show();
-                        openAppSettings(a);
-                    }
+                    if (pausedSinceRequest || activity.isFinishing()) return;
+                    lastRequested = null; // окно не появилось — повторим при следующем запуске
+                    TvLog.add("Разрешения: окно не появилось");
+                    if (!offerSettings) return;
+                    prefs(activity).edit().putBoolean(KEY_PERMISSIONS_DONE, true).apply();
+                    new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                            .setTitle("Разрешения")
+                            .setMessage("Телевизор не показал окно разрешений. Разрешения (геолокация, медиа, "
+                                    + "уведомления) можно выдать в настройках приложения.")
+                            .setPositiveButton("Открыть настройки", new DialogInterface.OnClickListener() {
+                                @Override public void onClick(DialogInterface dialog, int which) {
+                                    openAppSettings(activity);
+                                }
+                            })
+                            .setNegativeButton("Не сейчас", null)
+                            .show();
                 } catch (Throwable t) {
                     Log.e(TvMode.TAG, "permissions check", t);
                 }
@@ -233,25 +309,8 @@ final class TvSettings {
         }, 1500);
     }
 
-    /** Первый запуск на телевизоре: один раз спросить основные разрешения. */
-    static void onFirstResume(final Activity activity) {
-        final SharedPreferences p = prefs(activity);
-        if (p.getBoolean(KEY_PERMISSIONS_ASKED, false)) return;
-        TvMode.MAIN.postDelayed(new Runnable() {
-            @Override public void run() {
-                if (activity.isFinishing() || TvMode.resumedActivity() != activity) return;
-                p.edit().putBoolean(KEY_PERMISSIONS_ASKED, true).apply();
-                try {
-                    requestPermissions(activity, false);
-                } catch (Throwable t) {
-                    Log.e(TvMode.TAG, "permissions", t);
-                }
-            }
-        }, 4000);
-    }
-
     static void onActivityPaused() {
-        if (permissionRequestAt != 0) pausedSinceRequest = true;
+        if (permissionRequestAt != 0 && SystemClock.uptimeMillis() - permissionRequestAt < 1500) pausedSinceRequest = true;
     }
 
     static void openAppSettings(Activity a) {

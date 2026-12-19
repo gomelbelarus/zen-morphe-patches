@@ -1,12 +1,14 @@
 package app.zen.extension.tv;
 
 import android.content.Context;
-import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.os.SystemClock;
+import android.text.TextPaint;
+import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.InputDevice;
@@ -36,51 +38,82 @@ import java.util.WeakHashMap;
  *   <li>Нижняя панель «Дзена» (tab_bar_container, ряд вкладок в Compose) на телевизоре убирается за нижний
  *       край экрана отрицательным отступом: она по-прежнему размечена и работает, но не видна и не занимает
  *       место — содержимое растягивается на весь экран.</li>
- *   <li>По стрелке влево (с левого края экрана) поверх содержимого выдвигается эта панель. Она рисует
- *       настоящие вкладки приложения (иконки, подписи, выделение) друг под другом, а ОК превращает
- *       в касание по настоящей вкладке.</li>
+ *   <li>По стрелке влево (с левого края экрана) поверх содержимого выдвигается панель: крупные
+ *       прямоугольные кнопки с закруглёнными углами и названиями вкладок (названия берутся из самой
+ *       нижней панели), текущая вкладка отмечена, выбранная пультом кнопка — белая. ОК нажимает
+ *       настоящую вкладку.</li>
  *   <li>Панель прячется сама: после выбора вкладки, по стрелке вправо или «Назад», когда фокус уходит
  *       и через несколько секунд без нажатий.</li>
  * </ul>
  *
- * Границы вкладок берутся из семантики Compose (кликабельные узлы панели). Если прочитать семантику
- * не удалось — панель делится на равные части.
+ * Вкладки (границы, названия, выбранная) читаются из семантики Compose нижней панели. Если прочитать
+ * семантику не удалось — панель делится на равные части, а кнопки называются «Вкладка N».
  */
 final class SideRail extends View {
     private static final int FALLBACK_TABS = 5;
     private static final int MAX_SCAN_ID = 20000;
     private static final long AUTO_HIDE_MS = 6000;
+    private static final float WIDTH_DP = 232;
 
     /** Контейнер вкладок → панель. */
     private static final Map<View, SideRail> RAILS = new WeakHashMap<>();
 
+    /** Вкладка нижней панели: границы (в координатах панели), название, узел семантики. */
+    private static final class Tab {
+        final Rect bounds;
+        String label;
+        final int nodeId;
+        final boolean selected;
+
+        Tab(Rect bounds, String label, int nodeId, boolean selected) {
+            this.bounds = bounds;
+            this.label = label;
+            this.nodeId = nodeId;
+            this.selected = selected;
+        }
+    }
+
+    /** Узел семантики, прочитанный из нижней панели. */
+    private static final class Node {
+        final Rect bounds;
+        final String text;
+        final int id;
+        final boolean clickable;
+        final boolean selected;
+
+        Node(Rect bounds, String text, int id, boolean clickable, boolean selected) {
+            this.bounds = bounds;
+            this.text = text;
+            this.id = id;
+            this.clickable = clickable;
+            this.selected = selected;
+        }
+    }
+
     private final LinearLayout container;
     private final View bar;
     private final float density;
-    private final List<Rect> tabs = new ArrayList<>();
+    private final List<Tab> tabs = new ArrayList<>();
     private final List<RectF> slots = new ArrayList<>();
     private final RectF settingsSlot = new RectF();
-    private final Paint focusOuter = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint focusInner = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint background = new Paint();
-    private final Paint shadow = new Paint();
-    private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint border = new Paint();
+    private final Paint button = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint accent = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint focusRing = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint title = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final int[] barLoc = new int[2];
-    private final int[] selfLoc = new int[2];
+    /** Названия вкладок с прошлого раза (если семантика в этот раз не дала текста). */
+    private final List<String> knownLabels = new ArrayList<>();
     private int selected;
-    private boolean scanned;
+    private int current = -1;
+    private boolean fromSemantics;
+    private WeakReference<View> providerHost = new WeakReference<>(null);
     private WeakReference<View> returnFocus = new WeakReference<>(null);
 
     private final Runnable autoHide = new Runnable() {
         @Override public void run() { close(true); }
-    };
-    private final Runnable refresh = new Runnable() {
-        @Override public void run() {
-            if (getVisibility() == VISIBLE) {
-                invalidate();
-                postDelayed(this, 400);
-            }
-        }
     };
 
     // ---------- установка ----------
@@ -113,10 +146,10 @@ final class SideRail extends View {
             if (!(p instanceof FrameLayout)) return;
             rail = new SideRail(container.getContext(), container, bar);
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                    Math.round(112 * rail.density), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START | Gravity.TOP);
+                    Math.round(WIDTH_DP * rail.density), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START | Gravity.TOP);
             ((FrameLayout) p).addView(rail, lp);
             RAILS.put(container, rail);
-            Log.i(TvMode.TAG, "side rail ready");
+            TvLog.add("Боковая панель готова");
         }
         if (rail.getVisibility() == VISIBLE && !rail.canOpen()) rail.close(false);
     }
@@ -138,13 +171,17 @@ final class SideRail extends View {
         setFocusable(true);
         setElevation(16 * density);
 
-        focusOuter.setStyle(Paint.Style.STROKE);
-        focusOuter.setStrokeWidth(3.5f * density);
-        focusOuter.setColor(0xFF2F7BFF);
-        focusInner.setStyle(Paint.Style.STROKE);
-        focusInner.setStrokeWidth(1.5f * density);
-        focusInner.setColor(0xFFFFFFFF);
-        text.setTextAlign(Paint.Align.CENTER);
+        background.setColor(0xF0141418);
+        border.setColor(0x33FFFFFF);
+        accent.setColor(0xFFFFFFFF);
+        focusRing.setStyle(Paint.Style.STROKE);
+        focusRing.setStrokeWidth(3 * density);
+        focusRing.setColor(0xFF2F7BFF);
+        text.setTextSize(19 * density);
+        text.setTextAlign(Paint.Align.LEFT);
+        title.setTextSize(14 * density);
+        title.setColor(0x99FFFFFF);
+        title.setTextAlign(Paint.Align.LEFT);
     }
 
     private boolean canOpen() {
@@ -159,11 +196,10 @@ final class SideRail extends View {
             if (!canOpen()) return false;
             returnFocus = new WeakReference<>(focused);
             scan();
+            if (current >= 0) selected = current;
             setVisibility(VISIBLE);
             bringToFront();
             requestFocus();
-            removeCallbacks(refresh);
-            post(refresh);
             restartAutoHide();
             invalidate();
             return true;
@@ -177,7 +213,6 @@ final class SideRail extends View {
         try {
             if (getVisibility() != VISIBLE) return;
             removeCallbacks(autoHide);
-            removeCallbacks(refresh);
             boolean hadFocus = hasFocus();
             setVisibility(GONE);
             if (restoreFocus && hadFocus) {
@@ -199,37 +234,51 @@ final class SideRail extends View {
     // ---------- вкладки ----------
 
     private void scan() {
-        List<Rect> found = new ArrayList<>();
-        int selectedFromSemantics = -1;
+        List<Tab> found = new ArrayList<>();
         try {
-            int[] sel = new int[]{-1};
-            found = scanSemantics(sel);
-            selectedFromSemantics = sel[0];
+            found = scanSemantics();
         } catch (Throwable t) {
             Log.w(TvMode.TAG, "tab scan", t);
         }
-        scanned = !found.isEmpty();
+        fromSemantics = !found.isEmpty();
         if (found.isEmpty()) {
-            int w = bar.getWidth() / FALLBACK_TABS;
-            for (int i = 0; i < FALLBACK_TABS; i++) found.add(new Rect(i * w, 0, (i + 1) * w, bar.getHeight()));
+            int n = knownLabels.isEmpty() ? FALLBACK_TABS : knownLabels.size();
+            int w = bar.getWidth() / n;
+            for (int i = 0; i < n; i++) {
+                found.add(new Tab(new Rect(i * w, 0, (i + 1) * w, bar.getHeight()), null, Integer.MIN_VALUE, false));
+            }
+        }
+        current = -1;
+        for (int i = 0; i < found.size(); i++) {
+            Tab t = found.get(i);
+            if (t.selected && current < 0) current = i;
+            if (TextUtils.isEmpty(t.label)) {
+                t.label = i < knownLabels.size() && knownLabels.get(i) != null ? knownLabels.get(i) : "Вкладка " + (i + 1);
+            }
+        }
+        if (fromSemantics) {
+            knownLabels.clear();
+            for (Tab t : found) knownLabels.add(t.label);
         }
         tabs.clear();
         tabs.addAll(found);
-        if (selectedFromSemantics >= 0) selected = selectedFromSemantics;
         if (selected > tabs.size()) selected = 0;
         layoutSlots();
+        StringBuilder sb = new StringBuilder("Вкладки" + (fromSemantics ? "" : " (без семантики)") + ":");
+        for (Tab t : tabs) sb.append(" «").append(t.label).append('»');
+        TvLog.add(sb.toString());
     }
 
-    /** Кликабельные узлы семантики Compose внутри нижней панели, слева направо. */
-    private List<Rect> scanSemantics(int[] selectedOut) throws Exception {
-        List<Rect> result = new ArrayList<>();
+    /** Вкладки нижней панели из семантики Compose, слева направо. */
+    private List<Tab> scanSemantics() throws Exception {
+        List<Tab> result = new ArrayList<>();
         View host = findProviderHost(bar);
         if (host == null) return result;
         AccessibilityNodeProvider provider = host.getAccessibilityNodeProvider();
         if (provider == null) return result;
+        providerHost = new WeakReference<>(host);
         bar.getLocationOnScreen(barLoc);
-        List<Rect> clickable = new ArrayList<>();
-        List<Boolean> selectedFlags = new ArrayList<>();
+        List<Node> nodes = new ArrayList<>();
         Method getChildId = null;
         try {
             getChildId = AccessibilityNodeInfo.class.getMethod("getChildId", int.class);
@@ -237,79 +286,103 @@ final class SideRail extends View {
         }
         if (getChildId != null) {
             try {
-                walk(provider, AccessibilityNodeProvider.HOST_VIEW_ID, getChildId, clickable, selectedFlags, 0);
+                walk(provider, AccessibilityNodeProvider.HOST_VIEW_ID, getChildId, nodes, 0);
             } catch (Throwable t) {
-                clickable.clear();
-                selectedFlags.clear();
+                nodes.clear();
             }
         }
-        if (clickable.isEmpty()) {
+        boolean anyClickable = false;
+        for (Node n : nodes) anyClickable |= n.clickable;
+        if (!anyClickable) {
+            nodes.clear();
             for (int id = 0; id < MAX_SCAN_ID; id++) {
                 AccessibilityNodeInfo info = provider.createAccessibilityNodeInfo(id);
-                if (info != null) collect(info, clickable, selectedFlags);
+                if (info != null) collect(info, id, nodes);
             }
         }
+        for (Node n : nodes) n.bounds.offset(-barLoc[0], -barLoc[1]);
+
         int barW = bar.getWidth(), barH = bar.getHeight();
-        List<Rect> candidates = new ArrayList<>();
-        List<Boolean> candidateSelected = new ArrayList<>();
-        for (int i = 0; i < clickable.size(); i++) {
-            Rect r = clickable.get(i);
-            r.offset(-barLoc[0], -barLoc[1]);
+        List<Node> candidates = new ArrayList<>();
+        for (Node n : nodes) {
+            Rect r = n.bounds;
+            if (!n.clickable) continue;
             if (r.height() < barH * 0.4f || r.width() <= 0 || r.width() > barW * 0.6f) continue;
             if (r.right <= 0 || r.left >= barW || r.bottom <= 0 || r.top >= barH) continue;
-            candidates.add(r);
-            candidateSelected.add(selectedFlags.get(i));
+            candidates.add(n);
         }
         // «Листья»: если узел содержит другой кликабельный узел, берём внутренний; без дублей.
-        List<Rect> leaves = new ArrayList<>();
-        final List<Boolean> leafSelected = new ArrayList<>();
-        for (int i = 0; i < candidates.size(); i++) {
-            Rect r = candidates.get(i);
+        List<Node> leaves = new ArrayList<>();
+        for (Node n : candidates) {
             boolean containsOther = false;
-            for (Rect o : candidates) {
-                if (o != r && !o.equals(r) && r.contains(o)) { containsOther = true; break; }
+            for (Node o : candidates) {
+                if (o != n && !o.bounds.equals(n.bounds) && n.bounds.contains(o.bounds)) { containsOther = true; break; }
             }
             boolean duplicate = false;
-            for (Rect l : leaves) if (l.equals(r)) duplicate = true;
-            if (!containsOther && !duplicate) {
-                leaves.add(r);
-                leafSelected.add(candidateSelected.get(i));
-            }
+            for (Node l : leaves) if (l.bounds.equals(n.bounds)) duplicate = true;
+            if (!containsOther && !duplicate) leaves.add(n);
         }
-        List<Integer> order = new ArrayList<>();
-        for (int i = 0; i < leaves.size(); i++) order.add(i);
-        final List<Rect> fl = leaves;
-        Collections.sort(order, new Comparator<Integer>() {
-            @Override public int compare(Integer a, Integer b) { return fl.get(a).left - fl.get(b).left; }
-        });
         if (leaves.size() < 2) return result;
-        for (int i = 0; i < order.size(); i++) {
-            result.add(leaves.get(order.get(i)));
-            if (leafSelected.get(order.get(i))) selectedOut[0] = i;
+        Collections.sort(leaves, new Comparator<Node>() {
+            @Override public int compare(Node a, Node b) { return a.bounds.left - b.bounds.left; }
+        });
+        for (Node leaf : leaves) {
+            String label = leaf.text;
+            if (TextUtils.isEmpty(label)) {
+                // Название — текст внутри вкладки (подпись под иконкой).
+                for (Node n : nodes) {
+                    if (n != leaf && !TextUtils.isEmpty(n.text) && leaf.bounds.contains(n.bounds.centerX(), n.bounds.centerY())) {
+                        label = n.text;
+                        break;
+                    }
+                }
+            }
+            boolean sel = leaf.selected;
+            if (!sel) {
+                for (Node n : nodes) {
+                    if (n.selected && leaf.bounds.contains(n.bounds.centerX(), n.bounds.centerY())) { sel = true; break; }
+                }
+            }
+            result.add(new Tab(new Rect(leaf.bounds), clean(label), leaf.id, sel));
         }
         return result;
     }
 
+    private static String clean(String s) {
+        if (s == null) return null;
+        s = s.replace('\n', ' ').trim();
+        // «Подписки, вкладка, 2 из 5» → «Подписки»
+        int comma = s.indexOf(',');
+        if (comma > 0) s = s.substring(0, comma).trim();
+        return s.isEmpty() ? null : s;
+    }
+
     private static void walk(AccessibilityNodeProvider provider, int id, Method getChildId,
-                             List<Rect> out, List<Boolean> selected, int depth) throws Exception {
+                             List<Node> out, int depth) throws Exception {
         if (depth > 30) return;
         AccessibilityNodeInfo info = provider.createAccessibilityNodeInfo(id);
         if (info == null) return;
-        collect(info, out, selected);
+        collect(info, id, out);
         int count = info.getChildCount();
         for (int i = 0; i < count; i++) {
             long childId = (Long) getChildId.invoke(info, i);
-            walk(provider, (int) (childId >> 32), getChildId, out, selected, depth + 1);
+            walk(provider, (int) (childId >> 32), getChildId, out, depth + 1);
         }
     }
 
-    private static void collect(AccessibilityNodeInfo info, List<Rect> out, List<Boolean> selected) {
-        if (!info.isClickable()) return;
+    private static void collect(AccessibilityNodeInfo info, int id, List<Node> out) {
         Rect r = new Rect();
         info.getBoundsInScreen(r);
         if (r.isEmpty()) return;
-        out.add(r);
-        selected.add(info.isSelected() || info.isChecked());
+        CharSequence t = info.getText();
+        if (TextUtils.isEmpty(t)) t = info.getContentDescription();
+        boolean clickable = info.isClickable();
+        if (!clickable) {
+            for (AccessibilityNodeInfo.AccessibilityAction a : info.getActionList()) {
+                if (a.getId() == AccessibilityNodeInfo.ACTION_CLICK) { clickable = true; break; }
+            }
+        }
+        out.add(new Node(r, t == null ? null : t.toString(), id, clickable, info.isSelected() || info.isChecked()));
     }
 
     private static View findProviderHost(View v) {
@@ -326,29 +399,26 @@ final class SideRail extends View {
 
     private void layoutSlots() {
         slots.clear();
-        int width = getWidth() > 0 ? getWidth() : Math.round(112 * density);
+        int width = getWidth() > 0 ? getWidth() : Math.round(WIDTH_DP * density);
         int height = getHeight() > 0 ? getHeight() : container.getHeight();
-        float pad = 8 * density;
-        float top = 28 * density;
-        float gap = 8 * density;
-        float maxH = 0;
-        for (Rect t : tabs) {
-            float scale = Math.min(1.15f, (width - 2 * pad) / Math.max(1f, t.width()));
-            maxH = Math.max(maxH, t.height() * scale);
-        }
-        float available = height - top - 76 * density;
-        float total = tabs.size() * (maxH + gap);
+        float pad = 14 * density;
+        float top = 56 * density;
+        float h = 54 * density;
+        float gap = 10 * density;
+        float settingsH = 54 * density;
+        float available = height - top - settingsH - 40 * density;
+        float total = tabs.size() * (h + gap);
         if (total > available && total > 0) {
             float k = available / total;
-            maxH *= k;
+            h *= k;
             gap *= k;
         }
         for (int i = 0; i < tabs.size(); i++) {
-            slots.add(new RectF(pad, top, width - pad, top + maxH));
-            top += maxH + gap;
+            slots.add(new RectF(pad, top, width - pad, top + h));
+            top += h + gap;
         }
-        float sTop = Math.max(top + 8 * density, height - 68 * density);
-        settingsSlot.set(pad, sTop, width - pad, sTop + 56 * density);
+        float sTop = Math.max(top + 12 * density, height - settingsH - 24 * density);
+        settingsSlot.set(pad, sTop, width - pad, sTop + settingsH);
     }
 
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
@@ -357,11 +427,6 @@ final class SideRail extends View {
     }
 
     // ---------- отрисовка ----------
-
-    private boolean night() {
-        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                == Configuration.UI_MODE_NIGHT_YES;
-    }
 
     @Override protected void onDraw(Canvas canvas) {
         try {
@@ -373,43 +438,53 @@ final class SideRail extends View {
 
     private void drawRail(Canvas canvas) {
         if (slots.size() != tabs.size()) layoutSlots();
-        boolean night = night();
-        background.setColor(night ? 0xF2151517 : 0xF5FFFFFF);
         canvas.drawRect(0, 0, getWidth(), getHeight(), background);
-        shadow.setColor(night ? 0x33FFFFFF : 0x22000000);
-        canvas.drawRect(getWidth() - Math.max(1f, density), 0, getWidth(), getHeight(), shadow);
+        canvas.drawRect(getWidth() - Math.max(1f, density), 0, getWidth(), getHeight(), border);
 
-        // Вкладки: срезы настоящей нижней панели (она за краем экрана, но размечена и рисуется).
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        canvas.drawText("ДЗЕН", 18 * density, 34 * density, title);
+
+        boolean focused = hasFocus();
         for (int i = 0; i < tabs.size() && i < slots.size(); i++) {
-            Rect t = tabs.get(i);
-            RectF s = slots.get(i);
-            float scale = Math.min(s.width() / Math.max(1f, t.width()), s.height() / Math.max(1f, t.height()));
-            int save = canvas.save();
-            canvas.clipRect(s);
-            canvas.translate(s.centerX() - t.exactCenterX() * scale, s.centerY() - t.exactCenterY() * scale);
-            canvas.scale(scale, scale);
-            canvas.clipRect(t);
-            bar.draw(canvas);
-            canvas.restoreToCount(save);
+            drawButton(canvas, slots.get(i), tabs.get(i).label, focused && selected == i, i == current);
         }
+        drawButton(canvas, settingsSlot, "\u2699  Настройки TV", focused && selected >= tabs.size(), false);
+    }
 
-        text.setColor(night ? 0xDDFFFFFF : 0xDD000000);
-        text.setTextSize(22 * density);
-        canvas.drawText("\u2699", settingsSlot.centerX(), settingsSlot.top + 26 * density, text);
-        text.setTextSize(11 * density);
-        canvas.drawText("Настройки TV", settingsSlot.centerX(), settingsSlot.top + 45 * density, text);
-
-        if (hasFocus()) {
-            RectF f = new RectF(selected < slots.size() ? slots.get(selected) : settingsSlot);
-            f.inset(-3 * density, -3 * density);
-            float r = 10 * density;
-            float o = focusOuter.getStrokeWidth() / 2;
-            f.inset(o, o);
-            canvas.drawRoundRect(f, r, r, focusOuter);
-            float in = focusOuter.getStrokeWidth() / 2 + focusInner.getStrokeWidth() / 2;
-            f.inset(in, in);
-            canvas.drawRoundRect(f, r - in, r - in, focusInner);
+    private void drawButton(Canvas canvas, RectF r, String label, boolean cursor, boolean active) {
+        float radius = 14 * density;
+        if (cursor) {
+            button.setColor(0xFFFFFFFF);
+            text.setColor(0xFF111111);
+        } else if (active) {
+            button.setColor(0x47FFFFFF);
+            text.setColor(0xFFFFFFFF);
+        } else {
+            button.setColor(0x24FFFFFF);
+            text.setColor(0xFFE6E6E6);
         }
+        canvas.drawRoundRect(r, radius, radius, button);
+        if (cursor) {
+            RectF ring = new RectF(r);
+            float o = focusRing.getStrokeWidth() / 2 + 2 * density;
+            ring.inset(-o, -o);
+            canvas.drawRoundRect(ring, radius + o, radius + o, focusRing);
+        }
+        float textLeft = r.left + 18 * density;
+        if (active) {
+            // Метка текущей вкладки — полоска слева внутри кнопки.
+            accent.setColor(cursor ? 0xFF2F7BFF : 0xFFFFFFFF);
+            float bw = 4 * density;
+            RectF a = new RectF(r.left + 8 * density, r.top + r.height() * 0.25f, r.left + 8 * density + bw, r.bottom - r.height() * 0.25f);
+            canvas.drawRoundRect(a, bw / 2, bw / 2, accent);
+            textLeft += 4 * density;
+        }
+        text.setTypeface(active || cursor ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        float size = Math.min(19 * density, r.height() * 0.42f);
+        text.setTextSize(size);
+        CharSequence fitted = TextUtils.ellipsize(label, text, r.right - 12 * density - textLeft, TextUtils.TruncateAt.END);
+        Paint.FontMetrics fm = text.getFontMetrics();
+        canvas.drawText(fitted, 0, fitted.length(), textLeft, r.centerY() - (fm.ascent + fm.descent) / 2, text);
     }
 
     @Override protected void onFocusChanged(boolean gainFocus, int direction, Rect previouslyFocusedRect) {
@@ -464,10 +539,21 @@ final class SideRail extends View {
             TvSettings.show(getContext());
             return;
         }
-        Rect t = tabs.get(selected);
+        Tab t = tabs.get(selected);
         returnFocus = new WeakReference<>(null); // после смены вкладки прежний элемент неактуален
         close(true);
-        tap(bar, t.exactCenterX(), t.exactCenterY());
+        boolean clicked = false;
+        View host = providerHost.get();
+        if (fromSemantics && t.nodeId != Integer.MIN_VALUE && host != null) {
+            try {
+                AccessibilityNodeProvider provider = host.getAccessibilityNodeProvider();
+                clicked = provider != null && provider.performAction(t.nodeId, AccessibilityNodeInfo.ACTION_CLICK, null);
+            } catch (Throwable e) {
+                Log.w(TvMode.TAG, "tab click", e);
+            }
+        }
+        if (!clicked) tap(bar, t.bounds.exactCenterX(), t.bounds.exactCenterY());
+        TvLog.add("Вкладка «" + t.label + "»: " + (clicked ? "нажата" : "касание"));
     }
 
     /** Касание в точке (x, y) view. Compose берёт координаты из getRawX/Y, поэтому они экранные. */
@@ -505,9 +591,5 @@ final class SideRail extends View {
             Log.e(TvMode.TAG, "rail touch", t);
         }
         return true;
-    }
-
-    boolean semanticsOk() {
-        return scanned;
     }
 }

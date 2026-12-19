@@ -86,13 +86,38 @@ final class FocusHighlighter extends Drawable implements
         visible.offset(-rootLoc[0], -rootLoc[1]);
         if (!tmp.intersect(visible)) return false;
 
-        // Рамка вокруг всего экрана (полноэкранное видео, контейнер Compose без фокуса внутри) не нужна.
-        if (tmp.width() >= root.getWidth() * 0.95f && tmp.height() >= root.getHeight() * 0.75f) return false;
+        // Рамка вокруг всего экрана не нужна, если в фокусе контейнер (список, экран Compose без выбранного
+        // элемента, видео). Карточка больше экрана (лента на широком телевизоре) рамку получает.
+        if (tmp.width() >= root.getWidth() * 0.95f && tmp.height() >= root.getHeight() * 0.75f && isContainer(f)) return false;
 
         int pad = Math.round(2 * density);
         tmp.inset(-pad, -pad);
         target.set(tmp);
         return true;
+    }
+
+    private static final java.util.Map<Class<?>, Boolean> CONTAINERS = new java.util.WeakHashMap<>();
+
+    /** Списки, прокручиваемые контейнеры, видео и корневой view Compose (у него свой getFocusedRect). */
+    private static boolean isContainer(View f) {
+        if (f instanceof android.view.SurfaceView || f instanceof android.view.TextureView) return true;
+        if (f.canScrollVertically(1) || f.canScrollVertically(-1)) return true;
+        Class<?> cls = f.getClass();
+        Boolean cached = CONTAINERS.get(cls);
+        if (cached != null) return cached;
+        boolean r = ListFocus.isRecycler(cls) || f instanceof android.widget.AbsListView
+                || f instanceof android.widget.ScrollView || f instanceof android.webkit.WebView;
+        if (!r) {
+            for (Class<?> c = cls; c != null && c != View.class && !r; c = c.getSuperclass()) {
+                try {
+                    c.getDeclaredMethod("getFocusedRect", Rect.class);
+                    r = true;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        CONTAINERS.put(cls, r);
+        return r;
     }
 
     @Override public void draw(Canvas canvas) {

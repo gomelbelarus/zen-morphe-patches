@@ -31,7 +31,8 @@ import java.util.WeakHashMap;
  *   <li>на телевизоре отключает принудительную портретную ориентацию;</li>
  *   <li>{@link SideRail} — выдвижная панель вкладок слева вместо нижней панели;</li>
  *   <li>{@link TvPlayer} — видео в стороннем плеере или управление встроенным с пульта;</li>
- *   <li>{@link TvSettings} — выбор плеера и запрос разрешений.</li>
+ *   <li>{@link ListFocus} — карточки лент выбираются пультом;</li>
+ *   <li>{@link TvSettings} — выбор плеера, журнал; запрос разрешений при первом запуске.</li>
  * </ul>
  *
  * Вызывается из байткода, который добавляет патч (ZenApp.onCreate, Dialog.onStart,
@@ -67,7 +68,7 @@ public final class TvMode {
             videoViewerId = app.getResources().getIdentifier("video_viewer_container", "id", app.getPackageName());
             CrashReport.install(app);
             app.registerActivityLifecycleCallbacks(new Callbacks());
-            Log.i(TAG, "installed, tv=" + tv);
+            TvLog.add("TV mode запущен, телевизор: " + (tv ? "да" : "нет"));
         } catch (Throwable t) {
             Log.e(TAG, "install failed", t);
         }
@@ -119,13 +120,19 @@ public final class TvMode {
                 final View decor = window.getDecorView();
                 FocusHighlighter.attach(decor);
                 if (tv) {
-                    // Нижняя панель вкладок → боковой столбец (экран вкладок создаётся позже окна).
+                    // Боковая панель вкладок, выбираемые карточки, открытие экрана видео (экраны создаются позже окна).
                     decor.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
                         @Override public void onGlobalLayout() {
                             try {
                                 SideRail.sync(decor);
                             } catch (Throwable t) {
                                 Log.e(TAG, "rail", t);
+                            }
+                            try {
+                                ListFocus.sync(decor);
+                                TvPlayer.onLayout(decor);
+                            } catch (Throwable t) {
+                                Log.e(TAG, "layout", t);
                             }
                         }
                     });

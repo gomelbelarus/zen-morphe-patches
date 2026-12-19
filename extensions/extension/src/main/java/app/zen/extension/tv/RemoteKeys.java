@@ -29,8 +29,9 @@ import java.lang.reflect.Proxy;
  *   <li>Стрелка влево, когда слева ничего нет → выдвигается боковая панель вкладок ({@link SideRail}).</li>
  *   <li>Веб-страницы и статьи: ↑/↓ прокручивают страницу; если прокрутить нечем — «пальцем».</li>
  *   <li>Открытый плеер — кнопки обрабатывает {@link TvPlayer}.</li>
- *   <li>ОК на элементе, который реагирует только на касания (например, видео в «Роликах») → касание
+ *   <li>ОК на элементе, который реагирует только на касания (карточки лент, видео в «Роликах») → касание
  *       в центре элемента.</li>
+ *   <li>Ничего не выбрано — стрелка выбирает первый элемент экрана; в фокусе сам список — его элемент.</li>
  * </ul>
  */
 final class RemoteKeys implements InvocationHandler {
@@ -231,6 +232,13 @@ final class RemoteKeys implements InvocationHandler {
         int sign = direction == View.FOCUS_DOWN || direction == View.FOCUS_RIGHT ? 1 : -1;
 
         View focused = root.findFocus();
+        if (focused == null && TvMode.isTvDevice() && root instanceof ViewGroup) {
+            // Ничего не выбрано (только что открылся экран): выбираем первый элемент.
+            try {
+                if (((ViewGroup) root).requestFocus(direction) && root.findFocus() != null) return true;
+            } catch (Throwable ignored) {
+            }
+        }
         if (focused == null) {
             // Фокусироваться не на чем (например, открытая статья): просто прокручиваем.
             if (direction == View.FOCUS_LEFT && focusTabBar(root, null)) return true;
@@ -240,8 +248,12 @@ final class RemoteKeys implements InvocationHandler {
             return TvMode.isTvDevice() && swipeContent(root, sign);
         }
         View next = focused.focusSearch(direction);
-        if (next != null && next != focused && next.isShown()) {
+        if (next != null && next != focused && next.isShown() && canTakeFocus(next)) {
             return false; // фокус переведёт обычная навигация Android
+        }
+        // В фокусе сам список (элементы стали выбираемыми позже) — переходим к его элементам.
+        if (focused instanceof ViewGroup && ListFocus.isRecycler(focused.getClass()) && hasFocusableChild((ViewGroup) focused)) {
+            if (((ViewGroup) focused).requestFocus(direction) && root.findFocus() != focused) return true;
         }
 
         if (direction == View.FOCUS_LEFT) {
@@ -302,6 +314,22 @@ final class RemoteKeys implements InvocationHandler {
         View bar = root.findViewById(TvMode.tabBarId);
         if (bar == null || !bar.isShown() || (focused != null && isDescendant(focused, bar))) return false;
         return bar.requestFocus(View.FOCUS_LEFT);
+    }
+
+    private static boolean canTakeFocus(View v) {
+        if (v.isFocusable()) return true;
+        if (!(v instanceof ViewGroup)) return false;
+        java.util.ArrayList<View> list = new java.util.ArrayList<>();
+        v.addFocusables(list, View.FOCUS_DOWN);
+        return !list.isEmpty();
+    }
+
+    private static boolean hasFocusableChild(ViewGroup g) {
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View c = g.getChildAt(i);
+            if (c.isShown() && canTakeFocus(c)) return true;
+        }
+        return false;
     }
 
     private static boolean isDescendant(View view, View ancestor) {
