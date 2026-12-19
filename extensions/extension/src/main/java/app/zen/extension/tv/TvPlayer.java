@@ -211,7 +211,13 @@ public final class TvPlayer {
                     refreshOnPlayerThread(player);
                     if (!TvSettings.useExternalPlayer(TvMode.app())) {
                         TvMode.MAIN.post(new Runnable() {
-                            @Override public void run() { maybeFullscreen(player); }
+                            @Override public void run() {
+                            try {
+                                maybeFullscreen(player);
+                            } catch (Throwable t) {
+                                Log.e(TvMode.TAG, "fullscreen", t);
+                            }
+                        }
                         });
                         return;
                     }
@@ -223,7 +229,13 @@ public final class TvPlayer {
                         return;
                     }
                     TvMode.MAIN.post(new Runnable() {
-                        @Override public void run() { openExternal(player, uri); }
+                        @Override public void run() {
+                            try {
+                                openExternal(player, uri);
+                            } catch (Throwable t) {
+                                Log.e(TvMode.TAG, "external", t);
+                            }
+                        }
                     });
                 } catch (Throwable t) {
                     Log.e(TvMode.TAG, "external check", t);
@@ -378,7 +390,8 @@ public final class TvPlayer {
                 if (down && event.getRepeatCount() == 0) {
                     // Касание по видео (не в центре, где кнопка паузы) показывает/скрывает интерфейс плеера.
                     Rect r = new Rect();
-                    View video = largestVideoView(root);
+                    View scope = videoScope(root);
+                    View video = scope == null ? null : largestVideoView(scope);
                     if (video != null && video.getGlobalVisibleRect(r)) {
                         // getGlobalVisibleRect — координаты окна, у корневого view они совпадают с локальными.
                         SideRail.tap(root, r.left + r.width() * 0.5f, r.top + r.height() * 0.22f);
@@ -447,9 +460,24 @@ public final class TvPlayer {
         return null;
     }
 
-    /** Доля окна, которую занимает самый большой видимый SurfaceView/TextureView. */
+    /**
+     * Где искать открытый плеер: экран видео «Дзена» открывается в слоте video_viewer_container поверх
+     * вкладок. Видео в лентах (внутри вкладок) плеером не считаются. В других активити — всё окно.
+     */
+    static View videoScope(View root) {
+        if (TvMode.videoViewerId != 0) {
+            View v = root.findViewById(TvMode.videoViewerId);
+            if (v != null) return v;
+        }
+        if (TvMode.tabNavContainerId != 0 && root.findViewById(TvMode.tabNavContainerId) != null) return null;
+        return root;
+    }
+
+    /** Доля окна, которую занимает самый большой видимый SurfaceView/TextureView открытого плеера. */
     static float largestVideo(View root, View[] out) {
-        View v = largestVideoView(root);
+        View scope = videoScope(root);
+        if (scope == null) return 0f;
+        View v = largestVideoView(scope);
         if (v == null) return 0f;
         Rect r = new Rect();
         if (!v.getGlobalVisibleRect(r)) return 0f;

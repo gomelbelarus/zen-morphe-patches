@@ -26,7 +26,7 @@ import java.lang.reflect.Proxy;
  * <ul>
  *   <li>Стрелка, которой некуда перевести фокус → прокрутка ближайшего списка, статьи или веб-страницы
  *       (в «Роликах» и других списках с постраничной прокруткой — переход к следующей странице).</li>
- *   <li>Стрелка влево, когда слева ничего нет → боковой столбец вкладок ({@link SideRail}).</li>
+ *   <li>Стрелка влево, когда слева ничего нет → выдвигается боковая панель вкладок ({@link SideRail}).</li>
  *   <li>Веб-страницы и статьи: ↑/↓ прокручивают страницу; если прокрутить нечем — «пальцем».</li>
  *   <li>Открытый плеер — кнопки обрабатывает {@link TvPlayer}.</li>
  *   <li>ОК на элементе, который реагирует только на касания (например, видео в «Роликах») → касание
@@ -201,18 +201,9 @@ final class RemoteKeys implements InvocationHandler {
         e.recycle();
     }
 
-    /** Прокрутка содержимого «пальцем» в центре области справа от бокового столбца. */
+    /** Прокрутка содержимого «пальцем» в центре окна. */
     private static boolean swipeContent(View root, int sign) {
-        float left = 0;
-        SideRail rail = SideRail.find(root);
-        if (rail != null && rail.isShown()) {
-            int[] railLoc = new int[2];
-            int[] rootLoc = new int[2];
-            rail.getLocationOnScreen(railLoc);
-            root.getLocationOnScreen(rootLoc);
-            left = railLoc[0] - rootLoc[0] + rail.getWidth();
-        }
-        swipe(root, sign, left, root.getWidth());
+        swipe(root, sign, 0, root.getWidth());
         return true;
     }
 
@@ -300,12 +291,12 @@ final class RemoteKeys implements InvocationHandler {
         SideRail.tap(root, x, y);
     }
 
-    /** Переход на боковой столбец вкладок (или нижнюю панель, если столбца нет). */
+    /** Выдвинуть боковую панель вкладок (или перейти на нижнюю панель, если боковой нет). */
     private static boolean focusTabBar(View root, View focused) {
-        SideRail rail = SideRail.find(root);
-        if (rail != null && rail.isShown()) {
-            if (focused != null && isDescendant(focused, rail)) return false;
-            return rail.focusRail();
+        SideRail rail = SideRail.forRoot(root);
+        if (rail != null) {
+            if (focused == rail) return true;
+            return rail.open(focused);
         }
         if (TvMode.tabBarId == 0) return false;
         View bar = root.findViewById(TvMode.tabBarId);

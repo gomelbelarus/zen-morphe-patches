@@ -8,110 +8,135 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 /**
- * Боковая панель вкладок для телевизора.
+ * Выдвижная боковая панель вкладок для телевизора.
  *
- * Нижняя панель «Дзена» (tab_bar_container) — горизонтальный ряд вкладок в Compose, перестроить её
- * в столбец изнутри нельзя. Поэтому панель остаётся как есть (в ширину телефона), но не рисуется сама:
- * {@link SideRail} рисует каждую вкладку отдельным «срезом» друг под другом в узком столбце слева,
- * а ОК на выбранной вкладке превращает в касание по настоящей вкладке. Так сохраняются иконки,
- * подписи, выделение текущей вкладки и счётчики, которые рисует само приложение.
+ * <ul>
+ *   <li>Нижняя панель «Дзена» (tab_bar_container, ряд вкладок в Compose) на телевизоре убирается за нижний
+ *       край экрана отрицательным отступом: она по-прежнему размечена и работает, но не видна и не занимает
+ *       место — содержимое растягивается на весь экран.</li>
+ *   <li>По стрелке влево (с левого края экрана) поверх содержимого выдвигается эта панель. Она рисует
+ *       настоящие вкладки приложения (иконки, подписи, выделение) друг под другом, а ОК превращает
+ *       в касание по настоящей вкладке.</li>
+ *   <li>Панель прячется сама: после выбора вкладки, по стрелке вправо или «Назад», когда фокус уходит
+ *       и через несколько секунд без нажатий.</li>
+ * </ul>
  *
- * Границы вкладок берутся из семантики Compose (AccessibilityNodeProvider): кликабельные узлы
- * внутри панели. Если семантику прочитать не удалось — панель делится на равные части.
- *
- * Последний пункт столбца — «Настройки TV» ({@link TvSettings}).
+ * Границы вкладок берутся из семантики Compose (кликабельные узлы панели). Если прочитать семантику
+ * не удалось — панель делится на равные части.
  */
-final class SideRail extends FrameLayout {
+final class SideRail extends View {
     private static final int FALLBACK_TABS = 5;
-    private static final long RESCAN_MS = 10000;
     private static final int MAX_SCAN_ID = 20000;
+    private static final long AUTO_HIDE_MS = 6000;
 
+    /** Контейнер вкладок → панель. */
+    private static final Map<View, SideRail> RAILS = new WeakHashMap<>();
+
+    private final LinearLayout container;
     private final View bar;
     private final float density;
-    private final int railWidth;
-    private final int barWidth;
     private final List<Rect> tabs = new ArrayList<>();
     private final List<RectF> slots = new ArrayList<>();
     private final RectF settingsSlot = new RectF();
     private final Paint focusOuter = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint focusInner = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint background = new Paint();
+    private final Paint shadow = new Paint();
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint divider = new Paint();
     private final int[] barLoc = new int[2];
+    private final int[] selfLoc = new int[2];
     private int selected;
-    private long lastScan;
-    private boolean scannedFromSemantics;
+    private boolean scanned;
+    private WeakReference<View> returnFocus = new WeakReference<>(null);
 
-    /** Превращает вертикальный tab_nav_container (контент + нижняя панель) в горизонтальный: столбец слева + контент. */
-    static SideRail install(View decor) {
-        if (TvMode.tabBarId == 0 || TvMode.tabNavContainerId == 0) return null;
-        View containerView = decor.findViewById(TvMode.tabNavContainerId);
-        if (!(containerView instanceof LinearLayout)) return null;
-        LinearLayout container = (LinearLayout) containerView;
-        if (container.getChildCount() > 0 && container.getChildAt(0) instanceof SideRail) {
-            return (SideRail) container.getChildAt(0);
-        }
-        View bar = container.findViewById(TvMode.tabBarId);
-        if (bar == null || bar.getParent() != container) return null; // другая разметка
-        try {
-            container.removeView(bar);
-            container.setOrientation(LinearLayout.HORIZONTAL);
-            SideRail rail = new SideRail(container.getContext(), bar);
-            container.addView(rail, 0, new LinearLayout.LayoutParams(rail.railWidth, ViewGroup.LayoutParams.MATCH_PARENT));
-            for (int i = 1; i < container.getChildCount(); i++) {
-                View child = container.getChildAt(i);
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-                child.setLayoutParams(lp);
+    private final Runnable autoHide = new Runnable() {
+        @Override public void run() { close(true); }
+    };
+    private final Runnable refresh = new Runnable() {
+        @Override public void run() {
+            if (getVisibility() == VISIBLE) {
+                invalidate();
+                postDelayed(this, 400);
             }
-            Log.i(TvMode.TAG, "side rail installed");
-            return rail;
-        } catch (Throwable t) {
-            Log.e(TvMode.TAG, "side rail", t);
-            return null;
         }
+    };
+
+    // ---------- установка ----------
+
+    /**
+     * Вызывается на каждый проход разметки окна: находит экран вкладок, прячет нижнюю панель и
+     * держит наготове выдвижную панель.
+     */
+    static void sync(View decor) {
+        if (TvMode.tabBarId == 0 || TvMode.tabNavContainerId == 0) return;
+        View c = decor.findViewById(TvMode.tabNavContainerId);
+        if (!(c instanceof LinearLayout)) return;
+        LinearLayout container = (LinearLayout) c;
+        View bar = container.findViewById(TvMode.tabBarId);
+        if (bar == null || bar.getParent() != container) return;
+
+        // Нижняя панель уходит за край: bottomMargin = -высота (размер и вкладки сохраняются).
+        if (bar.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) bar.getLayoutParams();
+            int h = bar.getHeight();
+            if (h > 0 && lp.bottomMargin != -h) {
+                lp.bottomMargin = -h;
+                bar.setLayoutParams(lp);
+            }
+        }
+
+        SideRail rail = RAILS.get(container);
+        if (rail == null || !rail.isAttachedToWindow()) {
+            ViewParent p = container.getParent();
+            if (!(p instanceof FrameLayout)) return;
+            rail = new SideRail(container.getContext(), container, bar);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    Math.round(112 * rail.density), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START | Gravity.TOP);
+            ((FrameLayout) p).addView(rail, lp);
+            RAILS.put(container, rail);
+            Log.i(TvMode.TAG, "side rail ready");
+        }
+        if (rail.getVisibility() == VISIBLE && !rail.canOpen()) rail.close(false);
     }
 
-    static SideRail find(View root) {
-        if (root instanceof SideRail) return (SideRail) root;
-        if (root instanceof ViewGroup) {
-            ViewGroup g = (ViewGroup) root;
-            for (int i = 0; i < g.getChildCount(); i++) {
-                SideRail r = find(g.getChildAt(i));
-                if (r != null) return r;
-            }
+    /** Панель для окна с корнем root (если в нём есть экран вкладок). */
+    static SideRail forRoot(View root) {
+        for (SideRail r : RAILS.values()) {
+            if (r != null && r.isAttachedToWindow() && r.getRootView() == root) return r;
         }
         return null;
     }
 
-    private SideRail(Context context, View bar) {
+    private SideRail(Context context, LinearLayout container, View bar) {
         super(context);
+        this.container = container;
         this.bar = bar;
         density = getResources().getDisplayMetrics().density;
-        railWidth = Math.round(96 * density);
-        barWidth = Math.round(412 * density);
-        setWillNotDraw(false);
+        setVisibility(GONE);
         setFocusable(true);
-        setClipChildren(true);
-        setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
-        addView(bar, new LayoutParams(barWidth, ViewGroup.LayoutParams.WRAP_CONTENT));
+        setElevation(16 * density);
 
         focusOuter.setStyle(Paint.Style.STROKE);
         focusOuter.setStrokeWidth(3.5f * density);
@@ -120,123 +145,171 @@ final class SideRail extends FrameLayout {
         focusInner.setStrokeWidth(1.5f * density);
         focusInner.setColor(0xFFFFFFFF);
         text.setTextAlign(Paint.Align.CENTER);
-        divider.setStrokeWidth(Math.max(1f, density));
+    }
 
-        bar.addOnLayoutChangeListener(new OnLayoutChangeListener() {
-            @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
-                lastScan = 0;
-                invalidate();
+    private boolean canOpen() {
+        return container.isShown() && bar.getVisibility() == VISIBLE && bar.getWidth() > 0 && bar.getHeight() > 0;
+    }
+
+    // ---------- открыть / закрыть ----------
+
+    /** Стрелка влево с края экрана. */
+    boolean open(View focused) {
+        try {
+            if (!canOpen()) return false;
+            returnFocus = new WeakReference<>(focused);
+            scan();
+            setVisibility(VISIBLE);
+            bringToFront();
+            requestFocus();
+            removeCallbacks(refresh);
+            post(refresh);
+            restartAutoHide();
+            invalidate();
+            return true;
+        } catch (Throwable t) {
+            Log.e(TvMode.TAG, "rail open", t);
+            return false;
+        }
+    }
+
+    void close(boolean restoreFocus) {
+        try {
+            if (getVisibility() != VISIBLE) return;
+            removeCallbacks(autoHide);
+            removeCallbacks(refresh);
+            boolean hadFocus = hasFocus();
+            setVisibility(GONE);
+            if (restoreFocus && hadFocus) {
+                View back = returnFocus.get();
+                if (back == null || !back.isAttachedToWindow() || !back.isShown() || !back.requestFocus()) {
+                    container.requestFocus();
+                }
             }
-        });
+        } catch (Throwable t) {
+            Log.e(TvMode.TAG, "rail close", t);
+        }
     }
 
-    private boolean night() {
-        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                == Configuration.UI_MODE_NIGHT_YES;
-    }
-
-    @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        int height = MeasureSpec.getSize(heightMeasureSpec);
-        bar.measure(MeasureSpec.makeMeasureSpec(barWidth, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(Math.max(height, 1), MeasureSpec.AT_MOST));
-        setMeasuredDimension(railWidth, height);
-    }
-
-    @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
-        bar.layout(0, 0, bar.getMeasuredWidth(), bar.getMeasuredHeight());
+    private void restartAutoHide() {
+        removeCallbacks(autoHide);
+        postDelayed(autoHide, AUTO_HIDE_MS);
     }
 
     // ---------- вкладки ----------
 
-    private void rescanIfNeeded() {
-        long now = SystemClock.uptimeMillis();
-        if (now - lastScan < RESCAN_MS && !tabs.isEmpty()) return;
-        lastScan = now;
+    private void scan() {
         List<Rect> found = new ArrayList<>();
+        int selectedFromSemantics = -1;
         try {
-            found = scanSemantics();
+            int[] sel = new int[]{-1};
+            found = scanSemantics(sel);
+            selectedFromSemantics = sel[0];
         } catch (Throwable t) {
             Log.w(TvMode.TAG, "tab scan", t);
         }
-        scannedFromSemantics = !found.isEmpty();
-        if (found.isEmpty() && bar.getWidth() > 0 && bar.getHeight() > 0) {
+        scanned = !found.isEmpty();
+        if (found.isEmpty()) {
             int w = bar.getWidth() / FALLBACK_TABS;
             for (int i = 0; i < FALLBACK_TABS; i++) found.add(new Rect(i * w, 0, (i + 1) * w, bar.getHeight()));
         }
         tabs.clear();
         tabs.addAll(found);
-        if (selected > tabs.size()) selected = tabs.size();
+        if (selectedFromSemantics >= 0) selected = selectedFromSemantics;
+        if (selected > tabs.size()) selected = 0;
         layoutSlots();
     }
 
-    /** Кликабельные узлы семантики Compose внутри панели, слева направо. */
-    private List<Rect> scanSemantics() throws Exception {
+    /** Кликабельные узлы семантики Compose внутри нижней панели, слева направо. */
+    private List<Rect> scanSemantics(int[] selectedOut) throws Exception {
         List<Rect> result = new ArrayList<>();
         View host = findProviderHost(bar);
         if (host == null) return result;
         AccessibilityNodeProvider provider = host.getAccessibilityNodeProvider();
         if (provider == null) return result;
         bar.getLocationOnScreen(barLoc);
-        int barH = bar.getHeight();
         List<Rect> clickable = new ArrayList<>();
+        List<Boolean> selectedFlags = new ArrayList<>();
         Method getChildId = null;
         try {
             getChildId = AccessibilityNodeInfo.class.getMethod("getChildId", int.class);
         } catch (Throwable ignored) {
         }
         if (getChildId != null) {
-            walk(provider, AccessibilityNodeProvider.HOST_VIEW_ID, getChildId, clickable, 0);
-        }
-        if (clickable.isEmpty()) {
-            // Без getChildId: перебор идентификаторов узлов (они небольшие целые числа).
-            for (int id = 0; id < MAX_SCAN_ID; id++) {
-                AccessibilityNodeInfo info = provider.createAccessibilityNodeInfo(id);
-                if (info == null) continue;
-                collect(info, clickable);
+            try {
+                walk(provider, AccessibilityNodeProvider.HOST_VIEW_ID, getChildId, clickable, selectedFlags, 0);
+            } catch (Throwable t) {
+                clickable.clear();
+                selectedFlags.clear();
             }
         }
-        for (Rect r : clickable) {
-            r.offset(-barLoc[0], -barLoc[1]);
-            if (r.height() < barH * 0.4f || r.width() <= 0 || r.width() > bar.getWidth() * 0.6f) continue;
-            if (r.right <= 0 || r.left >= bar.getWidth()) continue;
-            result.add(r);
+        if (clickable.isEmpty()) {
+            for (int id = 0; id < MAX_SCAN_ID; id++) {
+                AccessibilityNodeInfo info = provider.createAccessibilityNodeInfo(id);
+                if (info != null) collect(info, clickable, selectedFlags);
+            }
         }
-        // Оставляем «листья»: если узел содержит другой кликабельный узел, берём внутренний.
+        int barW = bar.getWidth(), barH = bar.getHeight();
+        List<Rect> candidates = new ArrayList<>();
+        List<Boolean> candidateSelected = new ArrayList<>();
+        for (int i = 0; i < clickable.size(); i++) {
+            Rect r = clickable.get(i);
+            r.offset(-barLoc[0], -barLoc[1]);
+            if (r.height() < barH * 0.4f || r.width() <= 0 || r.width() > barW * 0.6f) continue;
+            if (r.right <= 0 || r.left >= barW || r.bottom <= 0 || r.top >= barH) continue;
+            candidates.add(r);
+            candidateSelected.add(selectedFlags.get(i));
+        }
+        // «Листья»: если узел содержит другой кликабельный узел, берём внутренний; без дублей.
         List<Rect> leaves = new ArrayList<>();
-        for (Rect r : result) {
+        final List<Boolean> leafSelected = new ArrayList<>();
+        for (int i = 0; i < candidates.size(); i++) {
+            Rect r = candidates.get(i);
             boolean containsOther = false;
-            for (Rect o : result) {
-                if (o != r && r.contains(o) && !o.equals(r)) { containsOther = true; break; }
+            for (Rect o : candidates) {
+                if (o != r && !o.equals(r) && r.contains(o)) { containsOther = true; break; }
             }
             boolean duplicate = false;
             for (Rect l : leaves) if (l.equals(r)) duplicate = true;
-            if (!containsOther && !duplicate) leaves.add(r);
+            if (!containsOther && !duplicate) {
+                leaves.add(r);
+                leafSelected.add(candidateSelected.get(i));
+            }
         }
-        Collections.sort(leaves, new Comparator<Rect>() {
-            @Override public int compare(Rect a, Rect b) { return a.left - b.left; }
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < leaves.size(); i++) order.add(i);
+        final List<Rect> fl = leaves;
+        Collections.sort(order, new Comparator<Integer>() {
+            @Override public int compare(Integer a, Integer b) { return fl.get(a).left - fl.get(b).left; }
         });
-        return leaves.size() >= 2 ? leaves : new ArrayList<Rect>();
+        if (leaves.size() < 2) return result;
+        for (int i = 0; i < order.size(); i++) {
+            result.add(leaves.get(order.get(i)));
+            if (leafSelected.get(order.get(i))) selectedOut[0] = i;
+        }
+        return result;
     }
 
     private static void walk(AccessibilityNodeProvider provider, int id, Method getChildId,
-                             List<Rect> out, int depth) throws Exception {
+                             List<Rect> out, List<Boolean> selected, int depth) throws Exception {
         if (depth > 30) return;
         AccessibilityNodeInfo info = provider.createAccessibilityNodeInfo(id);
         if (info == null) return;
-        collect(info, out);
+        collect(info, out, selected);
         int count = info.getChildCount();
         for (int i = 0; i < count; i++) {
             long childId = (Long) getChildId.invoke(info, i);
-            int virtualId = (int) (childId >> 32); // AccessibilityNodeInfo: virtual id в старших 32 битах
-            walk(provider, virtualId, getChildId, out, depth + 1);
+            walk(provider, (int) (childId >> 32), getChildId, out, selected, depth + 1);
         }
     }
 
-    private static void collect(AccessibilityNodeInfo info, List<Rect> out) {
-        if (!info.isClickable() || !info.isVisibleToUser()) return;
+    private static void collect(AccessibilityNodeInfo info, List<Rect> out, List<Boolean> selected) {
+        if (!info.isClickable()) return;
         Rect r = new Rect();
         info.getBoundsInScreen(r);
-        if (!r.isEmpty()) out.add(r);
+        if (r.isEmpty()) return;
+        out.add(r);
+        selected.add(info.isSelected() || info.isChecked());
     }
 
     private static View findProviderHost(View v) {
@@ -253,14 +326,17 @@ final class SideRail extends FrameLayout {
 
     private void layoutSlots() {
         slots.clear();
-        float top = 24 * density;
-        float gap = 6 * density;
+        int width = getWidth() > 0 ? getWidth() : Math.round(112 * density);
+        int height = getHeight() > 0 ? getHeight() : container.getHeight();
+        float pad = 8 * density;
+        float top = 28 * density;
+        float gap = 8 * density;
         float maxH = 0;
         for (Rect t : tabs) {
-            float scale = Math.min(1f, (railWidth - 8 * density) / Math.max(1f, t.width()));
+            float scale = Math.min(1.15f, (width - 2 * pad) / Math.max(1f, t.width()));
             maxH = Math.max(maxH, t.height() * scale);
         }
-        float available = getHeight() - top - (64 * density);
+        float available = height - top - 76 * density;
         float total = tabs.size() * (maxH + gap);
         if (total > available && total > 0) {
             float k = available / total;
@@ -268,54 +344,64 @@ final class SideRail extends FrameLayout {
             gap *= k;
         }
         for (int i = 0; i < tabs.size(); i++) {
-            slots.add(new RectF(4 * density, top, railWidth - 4 * density, top + maxH));
+            slots.add(new RectF(pad, top, width - pad, top + maxH));
             top += maxH + gap;
         }
-        float sTop = Math.max(top + 8 * density, getHeight() - 60 * density);
-        settingsSlot.set(4 * density, sTop, railWidth - 4 * density, sTop + 52 * density);
+        float sTop = Math.max(top + 8 * density, height - 68 * density);
+        settingsSlot.set(pad, sTop, width - pad, sTop + 56 * density);
     }
 
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        lastScan = 0;
+        layoutSlots();
     }
 
     // ---------- отрисовка ----------
 
-    @Override protected void dispatchDraw(Canvas canvas) {
-        rescanIfNeeded();
+    private boolean night() {
+        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    @Override protected void onDraw(Canvas canvas) {
+        try {
+            drawRail(canvas);
+        } catch (Throwable t) {
+            Log.e(TvMode.TAG, "rail draw", t);
+        }
+    }
+
+    private void drawRail(Canvas canvas) {
         if (slots.size() != tabs.size()) layoutSlots();
         boolean night = night();
-        background.setColor(night ? 0xFF151517 : 0xFFFFFFFF);
+        background.setColor(night ? 0xF2151517 : 0xF5FFFFFF);
         canvas.drawRect(0, 0, getWidth(), getHeight(), background);
-        divider.setColor(night ? 0x22FFFFFF : 0x22000000);
-        canvas.drawLine(getWidth() - divider.getStrokeWidth(), 0, getWidth() - divider.getStrokeWidth(), getHeight(), divider);
+        shadow.setColor(night ? 0x33FFFFFF : 0x22000000);
+        canvas.drawRect(getWidth() - Math.max(1f, density), 0, getWidth(), getHeight(), shadow);
 
-        long time = getDrawingTime();
+        // Вкладки: срезы настоящей нижней панели (она за краем экрана, но размечена и рисуется).
         for (int i = 0; i < tabs.size() && i < slots.size(); i++) {
             Rect t = tabs.get(i);
             RectF s = slots.get(i);
             float scale = Math.min(s.width() / Math.max(1f, t.width()), s.height() / Math.max(1f, t.height()));
-            float dx = s.centerX() - t.exactCenterX() * scale;
-            float dy = s.centerY() - t.exactCenterY() * scale;
             int save = canvas.save();
             canvas.clipRect(s);
-            canvas.translate(dx, dy);
+            canvas.translate(s.centerX() - t.exactCenterX() * scale, s.centerY() - t.exactCenterY() * scale);
             canvas.scale(scale, scale);
             canvas.clipRect(t);
-            drawChild(canvas, bar, time);
+            bar.draw(canvas);
             canvas.restoreToCount(save);
         }
 
-        // «Настройки TV»
         text.setColor(night ? 0xDDFFFFFF : 0xDD000000);
         text.setTextSize(22 * density);
-        canvas.drawText("\u2699", settingsSlot.centerX(), settingsSlot.top + 24 * density, text);
+        canvas.drawText("\u2699", settingsSlot.centerX(), settingsSlot.top + 26 * density, text);
         text.setTextSize(11 * density);
-        canvas.drawText("Настройки", settingsSlot.centerX(), settingsSlot.top + 42 * density, text);
+        canvas.drawText("Настройки TV", settingsSlot.centerX(), settingsSlot.top + 45 * density, text);
 
-        if (hasFocus() && !isInTouchMode()) {
+        if (hasFocus()) {
             RectF f = new RectF(selected < slots.size() ? slots.get(selected) : settingsSlot);
+            f.inset(-3 * density, -3 * density);
             float r = 10 * density;
             float o = focusOuter.getStrokeWidth() / 2;
             f.inset(o, o);
@@ -328,17 +414,27 @@ final class SideRail extends FrameLayout {
 
     @Override protected void onFocusChanged(boolean gainFocus, int direction, Rect previouslyFocusedRect) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
-        if (gainFocus) lastScan = 0;
+        if (!gainFocus) close(false); // фокус ушёл (касание, диалог) — панель прячется
         invalidate();
     }
 
     // ---------- пульт ----------
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
-        if (!hasFocus()) return super.dispatchKeyEvent(event);
-        int code = event.getKeyCode();
+        try {
+            return onRailKey(event);
+        } catch (Throwable t) {
+            Log.e(TvMode.TAG, "rail key", t);
+            close(true);
+            return true;
+        }
+    }
+
+    private boolean onRailKey(KeyEvent event) {
+        if (getVisibility() != VISIBLE) return false;
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
-        switch (code) {
+        if (down) restartAutoHide();
+        switch (event.getKeyCode()) {
             case KeyEvent.KEYCODE_DPAD_UP:
                 if (down) { selected = Math.max(0, selected - 1); invalidate(); }
                 return true;
@@ -347,30 +443,31 @@ final class SideRail extends FrameLayout {
                 return true;
             case KeyEvent.KEYCODE_DPAD_LEFT:
                 return true;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+            case KeyEvent.KEYCODE_BACK:
+            case KeyEvent.KEYCODE_ESCAPE:
+                if (!down) close(true);
+                return true;
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
             case KeyEvent.KEYCODE_NUMPAD_ENTER:
-                if (event.getAction() == KeyEvent.ACTION_UP) activate();
+                if (!down && event.getRepeatCount() == 0) activate();
                 return true;
             default:
-                return super.dispatchKeyEvent(event);
+                return false;
         }
     }
 
     private void activate() {
         if (selected >= tabs.size()) {
+            close(true);
             TvSettings.show(getContext());
             return;
         }
         Rect t = tabs.get(selected);
+        returnFocus = new WeakReference<>(null); // после смены вкладки прежний элемент неактуален
+        close(true);
         tap(bar, t.exactCenterX(), t.exactCenterY());
-        // После выбора вкладки фокус уходит в её содержимое.
-        postDelayed(new Runnable() {
-            @Override public void run() {
-                View next = focusSearch(FOCUS_RIGHT);
-                if (next != null && next != SideRail.this) next.requestFocus(FOCUS_RIGHT);
-            }
-        }, 350);
     }
 
     /** Касание в точке (x, y) view. Compose берёт координаты из getRawX/Y, поэтому они экранные. */
@@ -386,39 +483,31 @@ final class SideRail extends FrameLayout {
         up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
         down.offsetLocation(-loc[0], -loc[1]);
         up.offsetLocation(-loc[0], -loc[1]);
-        target.dispatchTouchEvent(down);
-        target.dispatchTouchEvent(up);
-        down.recycle();
-        up.recycle();
-    }
-
-    /** Чтобы при возвращении в столбец подсвечивалась вкладка, на которую нажимали. */
-    boolean focusRail() {
-        return requestFocus();
-    }
-
-    /** Нижняя панель скрыта приложением (полноэкранный режим и т.п.) — скрываем и столбец. */
-    void syncVisibility() {
-        int want = bar.getVisibility() == VISIBLE ? VISIBLE : GONE;
-        if (getVisibility() != want) setVisibility(want);
-    }
-
-    @Override public boolean onInterceptTouchEvent(MotionEvent ev) {
-        return true;
-    }
-
-    /** Касание мышью/пальцем по столбцу (если у телевизора есть указатель). */
-    @Override public boolean onTouchEvent(MotionEvent ev) {
-        if (ev.getAction() != MotionEvent.ACTION_UP) return true;
-        float x = ev.getX(), y = ev.getY();
-        for (int i = 0; i < slots.size(); i++) {
-            if (slots.get(i).contains(x, y)) { selected = i; activate(); return true; }
+        try {
+            target.dispatchTouchEvent(down);
+            target.dispatchTouchEvent(up);
+        } finally {
+            down.recycle();
+            up.recycle();
         }
-        if (settingsSlot.contains(x, y)) { selected = tabs.size(); activate(); }
+    }
+
+    /** Касание мышью/указателем по панели. */
+    @Override public boolean onTouchEvent(MotionEvent ev) {
+        try {
+            if (ev.getAction() != MotionEvent.ACTION_UP) return true;
+            float x = ev.getX(), y = ev.getY();
+            for (int i = 0; i < slots.size(); i++) {
+                if (slots.get(i).contains(x, y)) { selected = i; activate(); return true; }
+            }
+            if (settingsSlot.contains(x, y)) { selected = tabs.size(); activate(); }
+        } catch (Throwable t) {
+            Log.e(TvMode.TAG, "rail touch", t);
+        }
         return true;
     }
 
     boolean semanticsOk() {
-        return scannedFromSemantics;
+        return scanned;
     }
 }

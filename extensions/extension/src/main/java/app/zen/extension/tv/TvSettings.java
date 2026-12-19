@@ -137,9 +137,13 @@ final class TvSettings {
                     .setTitle("Настройки TV")
                     .setItems(items, new DialogInterface.OnClickListener() {
                         @Override public void onClick(DialogInterface dialog, int which) {
-                            if (which == 0) choosePlayer(activity);
-                            else if (which == 1) requestPermissions(activity, true);
-                            else openAppSettings(activity);
+                            try {
+                                if (which == 0) choosePlayer(activity);
+                                else if (which == 1) requestPermissions(activity, true);
+                                else openAppSettings(activity);
+                            } catch (Throwable t) {
+                                Log.e(TvMode.TAG, "settings action", t);
+                            }
                         }
                     })
                     .setNegativeButton("Закрыть", null)
@@ -214,12 +218,16 @@ final class TvSettings {
         final boolean explicit = all;
         TvMode.MAIN.postDelayed(new Runnable() {
             @Override public void run() {
-                if (pausedSinceRequest || a.isFinishing()) return;
-                if (missingPermissions(a, explicit).length == 0) return;
-                if (explicit) {
-                    Toast.makeText(a, "Телевизор не показал окно разрешений — откройте «Разрешения» в настройках",
-                            Toast.LENGTH_LONG).show();
-                    openAppSettings(a);
+                try {
+                    if (pausedSinceRequest || a.isFinishing()) return;
+                    if (missingPermissions(a, explicit).length == 0) return;
+                    if (explicit) {
+                        Toast.makeText(a, "Телевизор не показал окно разрешений — откройте «Разрешения» в настройках",
+                                Toast.LENGTH_LONG).show();
+                        openAppSettings(a);
+                    }
+                } catch (Throwable t) {
+                    Log.e(TvMode.TAG, "permissions check", t);
                 }
             }
         }, 1500);

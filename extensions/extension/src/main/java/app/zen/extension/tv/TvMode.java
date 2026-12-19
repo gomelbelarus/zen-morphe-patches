@@ -29,7 +29,7 @@ import java.util.WeakHashMap;
  *       прокручивает список/статью/«Ролики», переходит на нижнюю панель вкладок,
  *       а ОК на элементе, который понимает только касания, превращает в касание;</li>
  *   <li>на телевизоре отключает принудительную портретную ориентацию;</li>
- *   <li>{@link SideRail} — вкладки в столбце слева вместо нижней панели;</li>
+ *   <li>{@link SideRail} — выдвижная панель вкладок слева вместо нижней панели;</li>
  *   <li>{@link TvPlayer} — видео в стороннем плеере или управление встроенным с пульта;</li>
  *   <li>{@link TvSettings} — выбор плеера и запрос разрешений.</li>
  * </ul>
@@ -47,6 +47,7 @@ public final class TvMode {
     private static WeakReference<Activity> resumed = new WeakReference<>(null);
     static int tabBarId;
     static int tabNavContainerId;
+    static int videoViewerId;
     static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     /** Окна, к которым уже подключены рамка и кнопки. */
@@ -63,6 +64,8 @@ public final class TvMode {
             tv = isTv(app);
             tabBarId = app.getResources().getIdentifier("tab_bar_container", "id", app.getPackageName());
             tabNavContainerId = app.getResources().getIdentifier("tab_nav_container", "id", app.getPackageName());
+            videoViewerId = app.getResources().getIdentifier("video_viewer_container", "id", app.getPackageName());
+            CrashReport.install(app);
             app.registerActivityLifecycleCallbacks(new Callbacks());
             Log.i(TAG, "installed, tv=" + tv);
         } catch (Throwable t) {
@@ -118,12 +121,9 @@ public final class TvMode {
                 if (tv) {
                     // Нижняя панель вкладок → боковой столбец (экран вкладок создаётся позже окна).
                     decor.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
-                        private SideRail rail;
-
                         @Override public void onGlobalLayout() {
                             try {
-                                if (rail == null || !rail.isAttachedToWindow()) rail = SideRail.install(decor);
-                                if (rail != null) rail.syncVisibility();
+                                SideRail.sync(decor);
                             } catch (Throwable t) {
                                 Log.e(TAG, "rail", t);
                             }
@@ -172,6 +172,7 @@ public final class TvMode {
             resumed = new WeakReference<>(activity);
             // Окно могло получить новый Window.Callback после onCreate.
             attach(activity.getWindow());
+            if (activity.getClass().getName().endsWith("ZenMainActivity")) CrashReport.showIfAny(activity);
             if (!tv) return;
             try {
                 TvPlayer.onActivityResumed(activity);
