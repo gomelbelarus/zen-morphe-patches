@@ -151,6 +151,8 @@ final class VirtualFocus {
         final Rect rect;
         final boolean clickable;
         final boolean text;
+        /** Небольшой узел у правого края шапки экрана (аватарка, погода). */
+        boolean headerIcon;
 
         Node(int id, Rect rect, boolean clickable, boolean text) {
             this.id = id;
@@ -184,6 +186,9 @@ final class VirtualFocus {
             Rect visibleHost = new Rect();
             if (!host.getGlobalVisibleRect(visibleHost)) return result;
             List<Node> nodes = new ArrayList<>();
+            scanW = root.getWidth();
+            scanH = root.getHeight();
+            scanDensity = root.getResources().getDisplayMetrics().density;
             if (m != null) {
                 try {
                     walk(provider, AccessibilityNodeProvider.HOST_VIEW_ID, m, rootLoc, visibleHost, nodes, 0);
@@ -205,7 +210,7 @@ final class VirtualFocus {
             for (Node n : nodes) anyClickable |= n.clickable;
             for (Node n : nodes) {
                 if (anyClickable) {
-                    if (!n.clickable) continue;
+                    if (!n.clickable && !n.headerIcon) continue;
                     // Контейнер, внутри которого есть крупные кликабельные элементы (строки), — не цель.
                     boolean container = false;
                     for (Node o : nodes) {
@@ -213,7 +218,7 @@ final class VirtualFocus {
                         if (o.rect.width() > tiny || o.rect.height() > tiny) { container = true; break; }
                     }
                     if (container) continue;
-                } else if (!n.text) {
+                } else if (!n.text && !n.headerIcon) {
                     continue;
                 }
                 if (n.rect.width() >= root.getWidth() * 0.95f && n.rect.height() >= root.getHeight() * 0.8f) continue;
@@ -257,9 +262,97 @@ final class VirtualFocus {
                     }
                 }
                 boolean text = !TextUtils.isEmpty(info.getText()) && info.getChildCount() == 0;
-                if (clickable || text) out.add(new Node(id, clipped, clickable, text));
+                boolean header = isHeaderIcon(clipped);
+                if (clickable || text || header) {
+                    Node n = new Node(id, clipped, clickable, text);
+                    n.headerIcon = header;
+                    out.add(n);
+                }
             }
         }
+    }
+
+    private static int scanW, scanH;
+    private static float scanDensity = 1f;
+
+    /** Небольшой элемент у правого края шапки экрана (аватарка профиля, погода). */
+    private static boolean isHeaderIcon(Rect r) {
+        if (scanW <= 0 || scanH <= 0) return false;
+        float min = 12 * scanDensity, max = 80 * scanDensity;
+        return r.bottom <= scanH * 0.2f && r.centerX() >= scanW * 0.7f
+                && r.width() >= min && r.height() >= min && r.width() <= max && r.height() <= max;
+    }
+
+    /**
+     * Аватарка «Дзена» в правом верхнем углу (профиль, настройки). Ищется в семантике Compose как самый
+     * правый небольшой элемент шапки; нажимается действием «клик» или касанием. Если в семантике её нет —
+     * касание там, где она нарисована (правый верхний угол шапки).
+     */
+    static boolean openProfile(View root) {
+        List<View> hosts = new ArrayList<>();
+        composeRoots(root, hosts);
+        Method m = childIdMethod();
+        int[] rootLoc = new int[2];
+        root.getLocationOnScreen(rootLoc);
+        scanW = root.getWidth();
+        scanH = root.getHeight();
+        scanDensity = root.getResources().getDisplayMetrics().density;
+        Node best = null;
+        View bestHost = null;
+        View headerHost = null;
+        Rect headerRect = null;
+        for (View host : hosts) {
+            Rect vis = new Rect();
+            if (!host.getGlobalVisibleRect(vis)) continue;
+            if (vis.top <= scanH * 0.2f && vis.right >= scanW * 0.9f
+                    && (headerRect == null || vis.top < headerRect.top)) {
+                headerHost = host;
+                headerRect = vis;
+            }
+            AccessibilityNodeProvider provider = host.getAccessibilityNodeProvider();
+            if (provider == null || m == null) continue;
+            List<Node> nodes = new ArrayList<>();
+            try {
+                walk(provider, AccessibilityNodeProvider.HOST_VIEW_ID, m, rootLoc, vis, nodes, 0);
+            } catch (Throwable t) {
+                continue;
+            }
+            for (Node n : nodes) {
+                if (!n.headerIcon) continue;
+                if (best == null || n.rect.centerX() > best.rect.centerX() + 2
+                        || (Math.abs(n.rect.centerX() - best.rect.centerX()) <= 2 && n.clickable && !best.clickable)) {
+                    best = n;
+                    bestHost = host;
+                }
+            }
+        }
+        clear();
+        if (best != null) {
+            boolean clicked = false;
+            if (best.clickable) {
+                try {
+                    AccessibilityNodeProvider provider = bestHost.getAccessibilityNodeProvider();
+                    clicked = provider != null && provider.performAction(best.id, AccessibilityNodeInfo.ACTION_CLICK, null);
+                } catch (Throwable t) {
+                    Log.w(TvMode.TAG, "profile click", t);
+                }
+            }
+            if (!clicked) SideRail.tap(root, best.rect.exactCenterX(), best.rect.exactCenterY());
+            TvLog.add("Профиль: аватарка " + best.rect.toShortString() + " — " + (clicked ? "нажата" : "касание"));
+            return true;
+        }
+        float x, y;
+        if (headerRect != null) {
+            x = headerRect.right - 22 * scanDensity;
+            y = headerRect.top + 26 * scanDensity;
+        } else {
+            x = scanW - 22 * scanDensity;
+            y = 26 * scanDensity;
+        }
+        SideRail.tap(root, x, y);
+        TvLog.add("Профиль: аватарки нет в семантике — касание в углу (" + Math.round(x) + ", " + Math.round(y) + ")"
+                + (headerHost == null ? ", шапка не найдена" : ""));
+        return headerHost != null;
     }
 
     private static Rect bounds(View root, View host, int id) {

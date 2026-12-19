@@ -55,6 +55,8 @@ final class SideRail extends View {
     private static final int MAX_SCAN_ID = 20000;
     private static final long AUTO_HIDE_MS = 6000;
     private static final float WIDTH_DP = 232;
+    /** Последняя кнопка панели — аватарка «Дзена» (профиль и настройки). */
+    private static final String PROFILE_LABEL = "Профиль и настройки";
 
     /** Контейнер вкладок → панель. */
     private static final Map<View, SideRail> RAILS = new WeakHashMap<>();
@@ -273,7 +275,7 @@ final class SideRail extends View {
         }
         tabs.clear();
         tabs.addAll(found);
-        if (selected > tabs.size()) selected = 0;
+        if (selected > tabs.size()) selected = 0; // tabs.size() — кнопка профиля
         layoutSlots();
         StringBuilder sb = new StringBuilder("Вкладки" + (fromSemantics ? "" : " (без семантики)") + ":");
         for (Tab t : tabs) sb.append(" «").append(t.label).append('»');
@@ -417,13 +419,15 @@ final class SideRail extends View {
         float h = 54 * density;
         float gap = 10 * density;
         float available = height - top - 24 * density;
-        float total = tabs.size() * (h + gap);
+        int count = tabs.size() + 1;
+        float total = count * (h + gap) + gap;
         if (total > available && total > 0) {
             float k = available / total;
             h *= k;
             gap *= k;
         }
-        for (int i = 0; i < tabs.size(); i++) {
+        for (int i = 0; i < count; i++) {
+            if (i == tabs.size()) top += gap; // кнопка профиля чуть отдельно от вкладок
             slots.add(new RectF(pad, top, width - pad, top + h));
             top += h + gap;
         }
@@ -445,7 +449,7 @@ final class SideRail extends View {
     }
 
     private void drawRail(Canvas canvas) {
-        if (slots.size() != tabs.size()) layoutSlots();
+        if (slots.size() != tabs.size() + 1) layoutSlots();
         canvas.drawRect(0, 0, getWidth(), getHeight(), background);
         canvas.drawRect(getWidth() - Math.max(1f, density), 0, getWidth(), getHeight(), border);
 
@@ -455,6 +459,9 @@ final class SideRail extends View {
         boolean focused = hasFocus();
         for (int i = 0; i < tabs.size() && i < slots.size(); i++) {
             drawButton(canvas, slots.get(i), tabs.get(i).label, focused && selected == i, i == current);
+        }
+        if (slots.size() > tabs.size()) {
+            drawButton(canvas, slots.get(tabs.size()), PROFILE_LABEL, focused && selected == tabs.size(), false);
         }
     }
 
@@ -514,7 +521,7 @@ final class SideRail extends View {
                 if (down) { selected = Math.max(0, selected - 1); invalidate(); }
                 return true;
             case KeyEvent.KEYCODE_DPAD_DOWN:
-                if (down) { selected = Math.min(Math.max(0, tabs.size() - 1), selected + 1); invalidate(); }
+                if (down) { selected = Math.min(tabs.size(), selected + 1); invalidate(); }
                 return true;
             case KeyEvent.KEYCODE_DPAD_LEFT:
                 return true;
@@ -578,6 +585,21 @@ final class SideRail extends View {
     private boolean logShown;
 
     private void activate() {
+        if (selected == tabs.size()) {
+            returnFocus = new WeakReference<>(null);
+            close(true);
+            final View root = getRootView();
+            TvMode.MAIN.postDelayed(new Runnable() {
+                @Override public void run() {
+                    try {
+                        VirtualFocus.openProfile(root);
+                    } catch (Throwable t) {
+                        Log.e(TvMode.TAG, "profile", t);
+                    }
+                }
+            }, 150);
+            return;
+        }
         if (selected < 0 || selected >= tabs.size()) {
             close(true);
             return;
