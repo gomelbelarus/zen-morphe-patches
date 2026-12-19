@@ -1,0 +1,141 @@
+package app.zen.extension.tv;
+
+import android.app.Activity;
+import android.app.Application;
+import android.app.Dialog;
+import android.app.UiModeManager;
+import android.content.Context;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.view.Window;
+
+import java.util.Map;
+import java.util.WeakHashMap;
+
+/**
+ * Патч «TV mode»: управление «Дзеном» пультом Android TV.
+ *
+ * <ul>
+ *   <li>{@link FocusHighlighter} рисует рамку вокруг элемента в фокусе (включая элементы Compose);</li>
+ *   <li>{@link RemoteKeys} перехватывает кнопки пульта: если стрелке некуда перевести фокус,
+ *       прокручивает список/статью/«Ролики», переходит на нижнюю панель вкладок,
+ *       а ОК на элементе, который понимает только касания, превращает в касание;</li>
+ *   <li>на телевизоре отключает принудительную портретную ориентацию.</li>
+ * </ul>
+ *
+ * Вызывается из байткода, который добавляет патч (ZenApp.onCreate, Dialog.onStart,
+ * Activity.setRequestedOrientation).
+ */
+@SuppressWarnings("unused")
+public final class TvMode {
+    static final String TAG = "ZenTvMode";
+
+    private static boolean tv;
+    private static boolean installed;
+    static int tabBarId;
+    static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    /** Окна, к которым уже подключены рамка и кнопки. */
+    private static final Map<Window, Boolean> WINDOWS = new WeakHashMap<>();
+
+    private TvMode() {}
+
+    /** Из ZenApp.onCreate. */
+    public static void install(Application app) {
+        if (installed) return;
+        installed = true;
+        try {
+            tv = isTv(app);
+            tabBarId = app.getResources().getIdentifier("tab_bar_container", "id", app.getPackageName());
+            app.registerActivityLifecycleCallbacks(new Callbacks());
+            Log.i(TAG, "installed, tv=" + tv);
+        } catch (Throwable t) {
+            Log.e(TAG, "install failed", t);
+        }
+    }
+
+    /** Вместо Activity.setRequestedOrientation: на телевизоре портретные режимы игнорируются. */
+    public static void setRequestedOrientation(Activity activity, int orientation) {
+        if (tv && isPortrait(orientation)) orientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        activity.setRequestedOrientation(orientation);
+    }
+
+    /** Из onStart() диалогов: рамка фокуса и кнопки пульта в окне диалога. */
+    public static void onDialogStart(final Dialog dialog) {
+        try {
+            final Window window = dialog.getWindow();
+            if (window == null) return;
+            if (window.peekDecorView() != null) {
+                attach(window);
+            } else {
+                MAIN.post(new Runnable() {
+                    @Override public void run() {
+                        if (window.peekDecorView() != null) attach(window);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "dialog", t);
+        }
+    }
+
+    static void attach(Window window) {
+        try {
+            RemoteKeys.wrap(window);
+            if (window.peekDecorView() != null && !WINDOWS.containsKey(window)) {
+                WINDOWS.put(window, Boolean.TRUE);
+                FocusHighlighter.attach(window.getDecorView());
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "attach", t);
+        }
+    }
+
+    static boolean isTv(Context context) {
+        UiModeManager uiMode = (UiModeManager) context.getSystemService(Context.UI_MODE_SERVICE);
+        if (uiMode != null && uiMode.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION) return true;
+        PackageManager pm = context.getPackageManager();
+        return pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+                || pm.hasSystemFeature("android.software.leanback_only")
+                || !pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
+    }
+
+    private static boolean isPortrait(int orientation) {
+        return orientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                || orientation == ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+                || orientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                || orientation == ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT;
+    }
+
+    private static final class Callbacks implements Application.ActivityLifecycleCallbacks {
+        @Override public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
+            try {
+                if (tv && isPortrait(activity.getRequestedOrientation())) {
+                    activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                }
+                RemoteKeys.wrap(activity.getWindow());
+            } catch (Throwable t) {
+                Log.e(TAG, "created", t);
+            }
+        }
+
+        @Override public void onActivityStarted(Activity activity) {
+            attach(activity.getWindow());
+        }
+
+        @Override public void onActivityResumed(Activity activity) {
+            // Окно могло получить новый Window.Callback после onCreate.
+            attach(activity.getWindow());
+        }
+
+        @Override public void onActivityPaused(Activity activity) {}
+        @Override public void onActivityStopped(Activity activity) {}
+        @Override public void onActivitySaveInstanceState(Activity activity, Bundle outState) {}
+        @Override public void onActivityDestroyed(Activity activity) {}
+    }
+}

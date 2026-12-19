@@ -1,0 +1,116 @@
+package app.zen.extension.tv;
+
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.widget.TextView;
+
+/**
+ * Рамка вокруг элемента в фокусе. Рисуется в оверлее корневого view окна, поэтому видна поверх
+ * любых карточек, даже если у самих элементов нет состояния «в фокусе».
+ *
+ * Для Compose используется View.getFocusedRect(): AndroidComposeView возвращает в нём границы
+ * элемента Compose, который сейчас в фокусе.
+ */
+final class FocusHighlighter extends Drawable implements
+        ViewTreeObserver.OnGlobalFocusChangeListener,
+        ViewTreeObserver.OnPreDrawListener,
+        ViewTreeObserver.OnTouchModeChangeListener {
+
+    private final View root;
+    private final float density;
+    private final Paint outer = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint inner = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Rect target = new Rect();
+    private final Rect tmp = new Rect();
+    private final Rect visible = new Rect();
+    private final RectF draw = new RectF();
+    private final int[] loc = new int[2];
+    private final int[] rootLoc = new int[2];
+    private boolean shown;
+
+    static void attach(View decor) {
+        if (!(decor instanceof ViewGroup)) return;
+        FocusHighlighter h = new FocusHighlighter(decor);
+        ((ViewGroup) decor).getOverlay().add(h);
+        ViewTreeObserver vto = decor.getViewTreeObserver();
+        vto.addOnGlobalFocusChangeListener(h);
+        vto.addOnPreDrawListener(h);
+        vto.addOnTouchModeChangeListener(h);
+        h.update();
+    }
+
+    private FocusHighlighter(View root) {
+        this.root = root;
+        density = root.getResources().getDisplayMetrics().density;
+        outer.setStyle(Paint.Style.STROKE);
+        outer.setStrokeWidth(3.5f * density);
+        outer.setColor(0xFF2F7BFF);
+        inner.setStyle(Paint.Style.STROKE);
+        inner.setStrokeWidth(1.5f * density);
+        inner.setColor(0xFFFFFFFF);
+    }
+
+    /** Пересчитывает рамку; вызывается перед каждой отрисовкой окна и после нажатий пульта. */
+    void update() {
+        boolean show = compute();
+        if (show != shown || (show && !target.equals(getBounds()))) {
+            shown = show;
+            if (show) setBounds(target);
+            invalidateSelf();
+            root.invalidate();
+        }
+    }
+
+    private boolean compute() {
+        if (root.isInTouchMode()) return false;
+        View f = root.findFocus();
+        if (f == null || f == root || !f.isShown() || f.getWidth() == 0) return false;
+
+        if (f instanceof TextView) f.getDrawingRect(tmp); else f.getFocusedRect(tmp);
+        tmp.offset(-f.getScrollX(), -f.getScrollY());
+        f.getLocationInWindow(loc);
+        root.getLocationInWindow(rootLoc);
+        tmp.offset(loc[0] - rootLoc[0], loc[1] - rootLoc[1]);
+
+        // Видимая часть view (без того, что ушло за край списка).
+        if (!f.getGlobalVisibleRect(visible)) return false;
+        visible.offset(-rootLoc[0], -rootLoc[1]);
+        if (!tmp.intersect(visible)) return false;
+
+        // Рамка вокруг всего экрана (полноэкранное видео, контейнер Compose без фокуса внутри) не нужна.
+        if (tmp.width() >= root.getWidth() * 0.95f && tmp.height() >= root.getHeight() * 0.75f) return false;
+
+        int pad = Math.round(2 * density);
+        tmp.inset(-pad, -pad);
+        target.set(tmp);
+        return true;
+    }
+
+    @Override public void draw(Canvas canvas) {
+        if (!shown) return;
+        float r = 10 * density;
+        float o = outer.getStrokeWidth() / 2;
+        draw.set(getBounds());
+        draw.inset(o, o);
+        canvas.drawRoundRect(draw, r, r, outer);
+        float i = outer.getStrokeWidth() + inner.getStrokeWidth() / 2 - o;
+        draw.inset(i, i);
+        canvas.drawRoundRect(draw, r - i, r - i, inner);
+    }
+
+    @Override public void onGlobalFocusChanged(View oldFocus, View newFocus) { update(); }
+    @Override public boolean onPreDraw() { update(); return true; }
+    @Override public void onTouchModeChanged(boolean isInTouchMode) { update(); }
+
+    @Override public void setAlpha(int alpha) {}
+    @Override public void setColorFilter(ColorFilter colorFilter) {}
+    @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+}

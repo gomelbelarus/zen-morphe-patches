@@ -1,6 +1,6 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "patches": [
     {
       "name": "AntiSplash",
@@ -293,6 +293,47 @@
       "name": "Remove advertising ID permission",
       "description": "Удаляет из AndroidManifest.xml разрешение com.google.android.gms.permission.AD_ID (и разрешения Privacy Sandbox для рекламы, если они есть).",
       "default": true,
+      "category": null,
+      "compatiblePackages": [
+        {
+          "packageName": "ru.zen.android",
+          "name": "Дзен",
+          "description": null,
+          "apkFileType": "APK",
+          "appIconColor": "#000000",
+          "signatures": null,
+          "formFactor": "MOBILE",
+          "targets": [
+            {
+              "version": "26.12.0",
+              "versionCodes": null,
+              "isExperimental": true,
+              "minSdk": null,
+              "description": null
+            },
+            {
+              "version": "26.11.2",
+              "versionCodes": null,
+              "isExperimental": true,
+              "minSdk": null,
+              "description": null
+            },
+            {
+              "version": null,
+              "versionCodes": null,
+              "isExperimental": true,
+              "minSdk": null,
+              "description": null
+            }
+          ]
+        }
+      ],
+      "options": []
+    },
+    {
+      "name": "TV mode",
+      "description": "Адаптация для Android TV: управление пультом вместо курсора. Рамка вокруг элемента в фокусе (карточки, кнопки, вкладки, элементы Compose), прокрутка лент, статей и «Роликов» стрелками, переход на нижнюю панель вкладок стрелкой влево, ОК работает и на элементах, которые понимают только касания. Значок и баннер в лаунчере Android TV, без принудительной портретной ориентации на телевизоре.",
+      "default": false,
       "category": null,
       "compatiblePackages": [
         {
