@@ -22,6 +22,7 @@ import java.util.logging.Logger
 
 private const val TV_MODE = "Lapp/zen/extension/tv/TvMode;"
 private const val TV_PLAYER = "Lapp/zen/extension/tv/TvPlayer;"
+private const val TV_PROFILE = "Lapp/zen/extension/tv/TvProfile;"
 private const val EXTENSION_PACKAGE = "Lapp/zen/extension/"
 private const val APPLICATION = "Lcom/yandex/zen/ZenApp;"
 private const val MAIN_ACTIVITY = "com.yandex.zen.ZenMainActivity"
@@ -67,6 +68,7 @@ val tvModePatch = patch(
         val exoPlayerCandidates = ArrayList<Pair<String, String?>>()
         val basePlayerCandidates = ArrayList<String>()
         val videoRootCandidates = ArrayList<String>()
+        val bunHeaderClasses = ArrayList<String>()
         classDefForEach { classDef ->
             if (classDef.type.startsWith(EXTENSION_PACKAGE)) return@classDefForEach
             if (classDef.superclass == DIALOG) dialogs += classDef.type
@@ -78,6 +80,7 @@ val tvModePatch = patch(
                         m.parameterTypes.map { it.toString() } == listOf(CONFIGURATION) && m.returnType == "V" &&
                             m.implementation != null && !AccessFlags.STATIC.isSet(m.accessFlags)
                     }) videoRootCandidates += classDef.type
+                "BunHeader.kt" -> bunHeaderClasses += classDef.type
             }
             if (classDef.methods.any { method -> method.implementation?.instructions?.any(::isOrientationCall) == true }) {
                 orientationCallers += classDef.type
@@ -143,27 +146,92 @@ val tvModePatch = patch(
         //    onConfigurationChanged с альбомной ориентацией (как при повороте телефона).
         var videoRootHooked = 0
         videoRootCandidates.forEach { type ->
-            val rootClass = mutableClassDefBy(type)
-            rootClass.methods.filter { it.name == "<init>" && it.implementation != null }.forEach { ctor ->
-                // Сразу после вызова конструктора суперкласса: метки переходов не затрагиваются.
-                val superInit = ctor.instructions.indexOfFirst { insn ->
-                    (insn.opcode == Opcode.INVOKE_DIRECT || insn.opcode == Opcode.INVOKE_DIRECT_RANGE) &&
-                        insn.getReference<MethodReference>()?.let {
-                            it.name == "<init>" && it.definingClass == rootClass.superclass
-                        } == true
-                }.takeIf { it >= 0 }
-                if (superInit != null) {
-                    ctor.addInstructions(superInit + 1, "invoke-static {p0}, $TV_PLAYER->onVideoRoot(Ljava/lang/Object;)V")
-                    videoRootHooked++
-                }
+            if (hookAfterSuperInit(type, "invoke-static {p0}, $TV_PLAYER->onVideoRoot(Ljava/lang/Object;)V")) videoRootHooked++
+        }
+
+        // 8. Аватарка в шапке (профиль и настройки) на телевизоре не нажимается. Её действие — метод
+        //    onProfileClick обработчика шапки (BunHeaderActionHandler). Обработчики запоминаются при создании,
+        //    а TvProfile.callProfile вызывает у них этот метод (кнопка «Профиль и настройки» боковой панели).
+        var profileHandlers = 0
+        val profileAction = findProfileAction(bunHeaderClasses)
+        if (profileAction != null) {
+            val (iface, name) = profileAction
+            mutableClassDefBy(TV_PROFILE).methods.first { it.name == "callProfile" }.addInstructions(
+                0,
+                """
+                    check-cast p0, $iface
+                    invoke-interface {p0}, $iface->$name()V
+                    const/4 v0, 0x1
+                    return v0
+                """,
+            )
+            val handlers = ArrayList<String>()
+            classDefForEach { classDef ->
+                if (classDef.type.startsWith(EXTENSION_PACKAGE) || AccessFlags.INTERFACE.isSet(classDef.accessFlags)) return@classDefForEach
+                // Только обработчики, у которых действие профиля своё (не пустой метод интерфейса по умолчанию).
+                if (classDef.interfaces.contains(iface) && classDef.methods.any {
+                        it.name == name && it.parameterTypes.isEmpty() && it.returnType == "V" && it.implementation != null
+                    }) handlers += classDef.type
+            }
+            handlers.forEach { type ->
+                if (hookAfterSuperInit(type, "invoke-static {p0}, $TV_PROFILE->onHandler(Ljava/lang/Object;)V")) profileHandlers++
             }
         }
 
         logger.info(
             "TV mode: hooked ${dialogs.size} dialog classes, $orientationCalls orientation calls, " +
-                "player=" + (playerHooked ?: "not found") + ", leaveHint=" + pipHooked + ", videoRoot=" + videoRootHooked,
+                "player=" + (playerHooked ?: "not found") + ", leaveHint=" + pipHooked + ", videoRoot=" + videoRootHooked +
+                ", profile=" + (profileAction?.let { it.first + "->" + it.second } ?: "not found") + " x" + profileHandlers,
         )
     }
+}
+
+/** Вызов call сразу после конструктора суперкласса во всех конструкторах класса (метки переходов не затрагиваются). */
+private fun hookAfterSuperInit(type: String, call: String): Boolean {
+    val clazz = mutableClassDefBy(type)
+    var hooked = false
+    clazz.methods.filter { it.name == "<init>" && it.implementation != null }.forEach { ctor ->
+        val superInit = ctor.instructions.indexOfFirst { insn ->
+            (insn.opcode == Opcode.INVOKE_DIRECT || insn.opcode == Opcode.INVOKE_DIRECT_RANGE) &&
+                insn.getReference<MethodReference>()?.let {
+                    it.name == "<init>" && it.definingClass == clazz.superclass
+                } == true
+        }
+        if (superInit >= 0) {
+            ctor.addInstructions(superInit + 1, call)
+            hooked = true
+        }
+    }
+    return hooked
+}
+
+/**
+ * Метод «нажата аватарка» обработчика шапки: в BunHeader.kt ссылка на функцию создаётся с именем
+ * "onProfileClick()V" — её класс (new-instance перед строкой) вызывает метод интерфейса обработчика.
+ * Возвращает (интерфейс, имя метода).
+ */
+private fun findProfileAction(bunHeaderClasses: List<String>): Pair<String, String>? {
+    for (type in bunHeaderClasses) {
+        val clazz = runCatching { mutableClassDefBy(type) }.getOrNull() ?: continue
+        for (method in clazz.methods) {
+            val insns = method.implementation?.instructions?.toList() ?: continue
+            val idx = insns.indexOfFirst { insn ->
+                (insn.opcode == Opcode.CONST_STRING || insn.opcode == Opcode.CONST_STRING_JUMBO) &&
+                    insn.getReference<com.android.tools.smali.dexlib2.iface.reference.StringReference>()?.string == "onProfileClick()V"
+            }
+            if (idx < 0) continue
+            val ref = (idx downTo maxOf(0, idx - 12)).map { insns[it] }.firstOrNull { it.opcode == Opcode.NEW_INSTANCE }
+                ?.getReference<com.android.tools.smali.dexlib2.iface.reference.TypeReference>()?.type ?: continue
+            val lambda = runCatching { mutableClassDefBy(ref) }.getOrNull() ?: continue
+            for (m in lambda.methods) {
+                if (m.name != "invoke") continue
+                val call = m.implementation?.instructions?.firstOrNull { it.opcode == Opcode.INVOKE_INTERFACE }
+                    ?.getReference<MethodReference>() ?: continue
+                if (call.parameterTypes.isEmpty() && call.returnType == "V") return call.definingClass to call.name
+            }
+        }
+    }
+    return null
 }
 
 /**

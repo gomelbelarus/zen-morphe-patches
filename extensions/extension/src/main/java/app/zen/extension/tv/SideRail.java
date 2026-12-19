@@ -592,7 +592,7 @@ final class SideRail extends View {
             TvMode.MAIN.postDelayed(new Runnable() {
                 @Override public void run() {
                     try {
-                        VirtualFocus.openProfile(root);
+                        TvProfile.open(root);
                     } catch (Throwable t) {
                         Log.e(TvMode.TAG, "profile", t);
                     }

@@ -523,10 +523,15 @@ public final class TvPlayer {
                 try {
                     if (browsing || !decor.isAttachedToWindow()) return;
                     float share = largestVideo(decor, null);
-                    if (share >= 0.85f || share < 0.05f) {
-                        TvLog.add("Во весь экран: " + (share >= 0.85f ? "да" : "видео нет") + " (экранов видео: " + roots + ")");
-                        return;
-                    }
+                    View[] vv = new View[1];
+                    largestVideo(decor, vv);
+                    Rect vr = new Rect();
+                    if (vv[0] != null) vv[0].getGlobalVisibleRect(vr);
+                    TvLog.add("Во весь экран: видео " + Math.round(share * 100) + "% " + vr.toShortString()
+                            + " окно " + decor.getWidth() + "x" + decor.getHeight()
+                            + (vv[0] != null ? " " + vv[0].getClass().getSimpleName() : "")
+                            + "; экранов видео: " + roots + "; экран: " + currentScreens());
+                    if (share >= 0.85f || share < 0.05f) return;
                     View scope = videoScope(decor);
                     int id = decor.getResources().getIdentifier("iv_expand", "id", decor.getContext().getPackageName());
                     View expand = id != 0 && scope != null ? findById(scope, id) : null;
@@ -579,6 +584,58 @@ public final class TvPlayer {
         return n;
     }
 
+    /** Какие экраны сейчас внутри экранов видео «Дзена» (для журнала): имя из x() экрана. */
+    private static String currentScreens() {
+        StringBuilder sb = new StringBuilder();
+        java.util.List<Object> live = new java.util.ArrayList<>();
+        synchronized (videoRoots) {
+            for (WeakReference<Object> ref : videoRoots) {
+                Object o = ref.get();
+                if (o != null) live.add(o);
+            }
+        }
+        for (Object root : live) {
+            Object inner = null;
+            try {
+                for (Field f : root.getClass().getDeclaredFields()) {
+                    if (Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive()) continue;
+                    f.setAccessible(true);
+                    Object holder = f.get(root);
+                    if (holder == null || holder.getClass().getName().startsWith("android.")) continue;
+                    for (Field g : holder.getClass().getDeclaredFields()) {
+                        if (!g.getType().getName().endsWith("SimpleObservable")) continue;
+                        g.setAccessible(true);
+                        Object obs = g.get(holder);
+                        if (obs == null) continue;
+                        Method get = obs.getClass().getMethod("getValue");
+                        inner = get.invoke(obs);
+                        if (inner != null) break;
+                    }
+                    if (inner != null) break;
+                }
+            } catch (Throwable ignored) {
+            }
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(screenName(root)).append('/').append(inner == null ? "?" : screenName(inner));
+        }
+        return sb.length() == 0 ? "нет" : sb.toString();
+    }
+
+    private static String screenName(Object screen) {
+        try {
+            for (Method m : screen.getClass().getDeclaredMethods()) {
+                if (m.getParameterTypes().length == 0 && m.getReturnType() == String.class
+                        && !Modifier.isStatic(m.getModifiers()) && !"toString".equals(m.getName())) {
+                    m.setAccessible(true);
+                    Object s = m.invoke(screen);
+                    if (s instanceof String && !((String) s).isEmpty()) return (String) s;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return screen.getClass().getSimpleName();
+    }
+
     /** У экрана «Дзена» есть view, которая сейчас показана в этом окне. */
     private static boolean screenShown(Object screen, View decor) {
         for (Class<?> c = screen.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
@@ -614,6 +671,25 @@ public final class TvPlayer {
     }
 
     // ---------- пульт ----------
+
+    private static long playerModeAt;
+    private static boolean playerModeValue;
+    private static WeakReference<View> playerModeRoot = new WeakReference<>(null);
+
+    /** {@link #isPlayerMode(View)} не чаще раза в 250 мс (для отрисовки рамки фокуса). */
+    static boolean isPlayerModeCached(View root) {
+        long now = SystemClock.uptimeMillis();
+        if (playerModeRoot.get() != root || now - playerModeAt > 250) {
+            playerModeRoot = new WeakReference<>(root);
+            playerModeAt = now;
+            try {
+                playerModeValue = isPlayerMode(root);
+            } catch (Throwable t) {
+                playerModeValue = false;
+            }
+        }
+        return playerModeValue;
+    }
 
     /** Открыт плеер: крупное видео на экране видео, не «Ролики» и не список рекомендаций. */
     static boolean isPlayerMode(View root) {

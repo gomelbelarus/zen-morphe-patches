@@ -76,6 +76,8 @@ final class FocusHighlighter extends Drawable implements
 
     private boolean compute() {
         if (root.isInTouchMode()) return false;
+        // В открытом плеере рамка не нужна: управление — панелью плеера (иначе рамка висит поверх видео).
+        if (TvPlayer.isPlayerModeCached(root)) return false;
         if (VirtualFocus.rect(root, tmp)) {
             // Элемент Compose, выбранный «виртуальным фокусом» (строка новостей, рубрика, кнопка в карточке).
             radius = shapeRadius(null, tmp.width(), tmp.height());
