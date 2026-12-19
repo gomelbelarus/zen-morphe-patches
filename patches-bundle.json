@@ -1,8 +1,8 @@
 {
-  "created_at": "2026-12-17T05:33:03",
-  "description": "## [1.2.2](https://github.com/gomelbelarus/zen-morphe-patches/compare/v1.2.1...v1.2.2) (2026-12-17)\n\n### 🚀 Updated App Support\n\n* ⚡ 26.12 ([9ca96bd](https://github.com/gomelbelarus/zen-morphe-patches/commit/9ca96bd871294a244c59516b412fdd43d4414a3c))",
-  "download_url": "https://github.com/gomelbelarus/zen-morphe-patches/releases/download/v1.2.2/patches-1.2.2.mpp",
+  "created_at": "2026-12-19T05:38:03",
+  "description": "## [1.3.0](https://github.com/gomelbelarus/zen-morphe-patches/compare/v1.2.2...v1.3.0) (2026-12-19)\n\n### ✨ New Features\n\n* TV mode ([6586aad](https://github.com/gomelbelarus/zen-morphe-patches/commit/6586aad150732fe99cfaaeff16b5721ccbeffa95))",
+  "download_url": "https://github.com/gomelbelarus/zen-morphe-patches/releases/download/v1.3.0/patches-1.3.0.mpp",
   "signature_download_url": "",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "public_key": "CcI1ttOGg8FsmWnCThfzyUMuacg7ZB8T64eIGnDC9Lg="
 }
