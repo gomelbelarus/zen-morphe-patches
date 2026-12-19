@@ -1,5 +1,6 @@
 package app.zen.extension.tv;
 
+import android.app.Activity;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -95,7 +96,6 @@ final class SideRail extends View {
     private final float density;
     private final List<Tab> tabs = new ArrayList<>();
     private final List<RectF> slots = new ArrayList<>();
-    private final RectF settingsSlot = new RectF();
     private final Paint background = new Paint();
     private final Paint border = new Paint();
     private final Paint button = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -403,8 +403,7 @@ final class SideRail extends View {
         float top = 56 * density;
         float h = 54 * density;
         float gap = 10 * density;
-        float settingsH = 54 * density;
-        float available = height - top - settingsH - 40 * density;
+        float available = height - top - 24 * density;
         float total = tabs.size() * (h + gap);
         if (total > available && total > 0) {
             float k = available / total;
@@ -415,8 +414,6 @@ final class SideRail extends View {
             slots.add(new RectF(pad, top, width - pad, top + h));
             top += h + gap;
         }
-        float sTop = Math.max(top + 12 * density, height - settingsH - 24 * density);
-        settingsSlot.set(pad, sTop, width - pad, sTop + settingsH);
     }
 
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
@@ -446,7 +443,6 @@ final class SideRail extends View {
         for (int i = 0; i < tabs.size() && i < slots.size(); i++) {
             drawButton(canvas, slots.get(i), tabs.get(i).label, focused && selected == i, i == current);
         }
-        drawButton(canvas, settingsSlot, "\u2699  Настройки TV", focused && selected >= tabs.size(), false);
     }
 
     private void drawButton(Canvas canvas, RectF r, String label, boolean cursor, boolean active) {
@@ -505,7 +501,7 @@ final class SideRail extends View {
                 if (down) { selected = Math.max(0, selected - 1); invalidate(); }
                 return true;
             case KeyEvent.KEYCODE_DPAD_DOWN:
-                if (down) { selected = Math.min(tabs.size(), selected + 1); invalidate(); }
+                if (down) { selected = Math.min(Math.max(0, tabs.size() - 1), selected + 1); invalidate(); }
                 return true;
             case KeyEvent.KEYCODE_DPAD_LEFT:
                 return true;
@@ -517,7 +513,19 @@ final class SideRail extends View {
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
             case KeyEvent.KEYCODE_NUMPAD_ENTER:
-                if (!down && event.getRepeatCount() == 0) activate();
+                // Долгое нажатие ОК (1,5 с) — журнал TV mode для отчёта об ошибке.
+                if (down) {
+                    if (event.getRepeatCount() == 0) okDownAt = SystemClock.uptimeMillis();
+                    else if (!logShown && SystemClock.uptimeMillis() - okDownAt >= 1500) {
+                        logShown = true;
+                        close(true);
+                        Activity a = TvMode.resumedActivity();
+                        if (a != null) TvSettings.showLog(a);
+                    }
+                } else {
+                    if (!logShown) activate();
+                    logShown = false;
+                }
                 return true;
             default:
                 return false;
@@ -553,10 +561,12 @@ final class SideRail extends View {
         }
     }
 
+    private long okDownAt;
+    private boolean logShown;
+
     private void activate() {
-        if (selected >= tabs.size()) {
+        if (selected < 0 || selected >= tabs.size()) {
             close(true);
-            TvSettings.show(getContext());
             return;
         }
         Tab t = tabs.get(selected);
@@ -606,7 +616,6 @@ final class SideRail extends View {
             for (int i = 0; i < slots.size(); i++) {
                 if (slots.get(i).contains(x, y)) { selected = i; activate(); return true; }
             }
-            if (settingsSlot.contains(x, y)) { selected = tabs.size(); activate(); }
         } catch (Throwable t) {
             Log.e(TvMode.TAG, "rail touch", t);
         }

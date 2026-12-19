@@ -618,6 +618,61 @@ final class VirtualFocus {
             }
         }
         if (!done) SideRail.tap(root, current.exactCenterX(), current.exactCenterY());
+        diagnosePagesLater(root);
+    }
+
+    /** Через 2 с после нажатия: что показывает страница рубрики (для журнала, если она пустая). */
+    private static void diagnosePagesLater(final View root) {
+        TvMode.MAIN.postDelayed(new Runnable() {
+            @Override public void run() {
+                try {
+                    View pages = findPages(root);
+                    if (pages == null) return;
+                    ViewGroup g = (ViewGroup) pages;
+                    StringBuilder sb = new StringBuilder("Страницы рубрик: ");
+                    for (int i = 0; i < g.getChildCount(); i++) {
+                        View c = g.getChildAt(i);
+                        if (c.getVisibility() != View.VISIBLE) continue;
+                        int[] items = new int[1];
+                        countItems(c, items);
+                        Rect r = new Rect();
+                        boolean vis = c.getGlobalVisibleRect(r);
+                        sb.append(c.getWidth()).append('x').append(c.getHeight())
+                                .append(vis ? " видна " + r.toShortString() : " не видна")
+                                .append(", карточек ").append(items[0])
+                                .append(", прокрутка ").append(pages.getParent() instanceof View ? ((View) pages.getParent()).getScrollY() : 0)
+                                .append("; ");
+                    }
+                    TvLog.add(sb.toString());
+                } catch (Throwable t) {
+                    Log.w(TvMode.TAG, "pages", t);
+                }
+            }
+        }, 2000);
+    }
+
+    private static View findPages(View v) {
+        if (!v.isShown()) return null;
+        if (v.getClass().getName().endsWith("PagesHostView") && v.getHeight() > 0) return v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View f = findPages(g.getChildAt(i));
+                if (f != null) return f;
+            }
+        }
+        return null;
+    }
+
+    private static void countItems(View v, int[] out) {
+        if (ListFocus.isRecycler(v.getClass())) {
+            out[0] += ((ViewGroup) v).getChildCount();
+            return;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) countItems(g.getChildAt(i), out);
+        }
     }
 
     private static void swipeHorizontal(View root, Rect at, int sign) {

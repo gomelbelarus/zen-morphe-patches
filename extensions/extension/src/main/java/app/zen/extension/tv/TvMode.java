@@ -30,9 +30,9 @@ import java.util.WeakHashMap;
  *       а ОК на элементе, который понимает только касания, превращает в касание;</li>
  *   <li>на телевизоре отключает принудительную портретную ориентацию;</li>
  *   <li>{@link SideRail} — выдвижная панель вкладок слева вместо нижней панели;</li>
- *   <li>{@link TvPlayer} — видео в стороннем плеере или управление встроенным с пульта;</li>
+ *   <li>{@link TvPlayer} — встроенный плеер во весь экран с панелью управления для пульта ({@link PlayerPanel}).</li>
  *   <li>{@link ListFocus} — карточки лент выбираются пультом;</li>
- *   <li>{@link TvSettings} — выбор плеера, журнал; запрос разрешений при первом запуске.</li>
+ *   <li>{@link TvSettings} — журнал; запрос разрешений при первом запуске.</li>
  * </ul>
  *
  * Вызывается из байткода, который добавляет патч (ZenApp.onCreate, Dialog.onStart,
@@ -95,12 +95,12 @@ public final class TvMode {
 
     /**
      * Из ZenMainActivity.onUserLeaveHint: объект перехода в «картинку в картинке». null — не переходить:
-     * на телевизоре, когда видео открывается в стороннем плеере (иначе встроенный играет в мини-окне поверх).
+     * на телевизоре видео не сворачивается в мини-окно поверх других приложений и лаунчера.
      */
     public static Object filterLeaveHint(Object pip) {
         try {
-            if (tv && pip != null && TvPlayer.externalLaunchRecent()) {
-                TvLog.add("Мини-окно встроенного плеера пропущено: открыт сторонний плеер");
+            if (tv && pip != null) {
+                TvLog.add("Мини-окно плеера пропущено (телевизор)");
                 return null;
             }
         } catch (Throwable t) {
@@ -199,7 +199,6 @@ public final class TvMode {
             if (activity.getClass().getName().endsWith("ZenMainActivity")) CrashReport.showIfAny(activity);
             if (!tv) return;
             try {
-                TvPlayer.onActivityResumed(activity);
                 if (activity.getClass().getName().endsWith("ZenMainActivity")) TvSettings.onFirstResume(activity);
             } catch (Throwable t) {
                 Log.e(TAG, "resumed", t);

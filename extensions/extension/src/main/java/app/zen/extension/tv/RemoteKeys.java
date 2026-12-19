@@ -182,6 +182,7 @@ final class RemoteKeys implements InvocationHandler {
                 return TvPlayer.onKey(activity, root, event);
             }
         }
+        if (code == KeyEvent.KEYCODE_BACK && TvPlayer.onBrowsingBack(root, event)) return true;
         if (VirtualFocus.onKey(root, event)) return true;
         if (code == KeyEvent.KEYCODE_BACK && onBack(root, event)) return true;
         if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
@@ -211,6 +212,8 @@ final class RemoteKeys implements InvocationHandler {
             case KeyEvent.KEYCODE_MEDIA_REWIND:
             case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
                 return true;
             default:
                 return false;
@@ -642,16 +645,34 @@ final class RemoteKeys implements InvocationHandler {
                 if (vertical) ((AbsListView) v).smoothScrollBy(dy, 250); else v.scrollBy(dx, 0);
                 return done();
             }
-            Method smooth = findMethod(v.getClass(), "smoothScrollBy");
-            if (smooth != null) {
-                smooth.invoke(v, dx, dy); // ScrollView, NestedScrollView, HorizontalScrollView
+            if (isStandardScroller(v)) {
+                Method smooth = findMethod(v.getClass(), "smoothScrollBy");
+                if (smooth != null) {
+                    smooth.invoke(v, dx, dy); // ScrollView, NestedScrollView, HorizontalScrollView
+                    return done();
+                }
+                v.scrollBy(dx, dy);
                 return done();
             }
         } catch (Throwable t) {
             Log.w(TvMode.TAG, "smooth scroll failed: " + v.getClass().getName(), t);
         }
-        v.scrollBy(dx, dy);
+        // Свои контейнеры «Дзена» (шапка с рубриками над лентой, pull-to-refresh) нельзя сдвигать scrollBy:
+        // содержимое уезжает за край и экран становится пустым. Прокручиваем «пальцем», как при касании.
+        if (vertical) swipe(v, sign, 0, v.getWidth());
+        else swipeHorizontal(v, v.getHeight() / 2, sign);
         return done();
+    }
+
+    /** Стандартные прокручиваемые view, у которых scrollBy — настоящая прокрутка содержимого. */
+    private static boolean isStandardScroller(View v) {
+        if (v instanceof android.widget.ScrollView || v instanceof android.widget.HorizontalScrollView
+                || v instanceof WebView) return true;
+        for (Class<?> c = v.getClass(); c != null && c != View.class; c = c.getSuperclass()) {
+            String n = c.getName();
+            if (n.equals("androidx.core.widget.NestedScrollView") || n.equals("android.widget.ScrollView")) return true;
+        }
+        return false;
     }
 
     /** Рамка фокуса обновится сама на следующем кадре (onPreDraw). */
