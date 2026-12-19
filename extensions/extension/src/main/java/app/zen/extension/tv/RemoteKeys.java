@@ -1,5 +1,6 @@
 package app.zen.extension.tv;
 
+import android.app.Activity;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.InputDevice;
@@ -9,6 +10,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.webkit.WebView;
 import android.widget.AbsListView;
 import android.widget.TextView;
 
@@ -24,7 +26,9 @@ import java.lang.reflect.Proxy;
  * <ul>
  *   <li>Стрелка, которой некуда перевести фокус → прокрутка ближайшего списка, статьи или веб-страницы
  *       (в «Роликах» и других списках с постраничной прокруткой — переход к следующей странице).</li>
- *   <li>Стрелка влево, когда слева ничего нет → нижняя панель вкладок («Главное», «Видео» …).</li>
+ *   <li>Стрелка влево, когда слева ничего нет → боковой столбец вкладок ({@link SideRail}).</li>
+ *   <li>Веб-страницы и статьи: ↑/↓ прокручивают страницу; если прокрутить нечем — «пальцем».</li>
+ *   <li>Открытый плеер — кнопки обрабатывает {@link TvPlayer}.</li>
  *   <li>ОК на элементе, который реагирует только на касания (например, видео в «Роликах») → касание
  *       в центре элемента.</li>
  * </ul>
@@ -57,6 +61,11 @@ final class RemoteKeys implements InvocationHandler {
         if (args != null && args.length == 1 && args[0] instanceof KeyEvent
                 && "dispatchKeyEvent".equals(method.getName())) {
             KeyEvent event = (KeyEvent) args[0];
+            try {
+                if (beforeApp(event)) return true;
+            } catch (Throwable t) {
+                Log.e(TvMode.TAG, "key (before)", t);
+            }
             boolean handled = (Boolean) call(method, args);
             if (!handled) {
                 try {
@@ -82,6 +91,131 @@ final class RemoteKeys implements InvocationHandler {
         }
     }
 
+    /**
+     * Кнопки, которые нужно перехватить раньше приложения:
+     * открытый плеер (перемотка, интерфейс, пауза, «Назад») и веб-страницы/статьи (прокрутка ↑/↓).
+     */
+    private boolean beforeApp(KeyEvent event) {
+        if (!TvMode.isTvDevice()) return false;
+        View root = window.peekDecorView();
+        if (root == null) return false;
+        int code = event.getKeyCode();
+        if (isPlayerKey(code) && TvPlayer.isPlayerMode(root)) {
+            Activity activity = TvMode.resumedActivity();
+            if (activity != null && activity.getWindow() == window) {
+                return TvPlayer.onKey(activity, root, event);
+            }
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
+            View focused = root.findFocus();
+            View web = focused != null && isWebView(focused) ? focused : null;
+            if (web == null && focused == null) web = largestWebView(root);
+            if (web != null) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    swipe(web, code == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1, 0, web.getWidth());
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isPlayerKey(int code) {
+        switch (code) {
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            case KeyEvent.KEYCODE_BACK:
+            case KeyEvent.KEYCODE_MEDIA_REWIND:
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static boolean isWebView(View v) {
+        for (Class<?> c = v.getClass(); c != null && c != View.class; c = c.getSuperclass()) {
+            if (c == WebView.class) return true;
+        }
+        return false;
+    }
+
+    private static View largestWebView(View root) {
+        View[] best = new View[1];
+        long[] bestArea = new long[1];
+        findWeb(root, best, bestArea, new android.graphics.Rect());
+        if (best[0] == null) return null;
+        long window = (long) root.getWidth() * root.getHeight();
+        return bestArea[0] >= window * 0.3f ? best[0] : null;
+    }
+
+    private static void findWeb(View v, View[] best, long[] bestArea, android.graphics.Rect r) {
+        if (!v.isShown()) return;
+        if (isWebView(v) && v.getGlobalVisibleRect(r)) {
+            long a = (long) r.width() * r.height();
+            if (a > bestArea[0]) { bestArea[0] = a; best[0] = v; }
+            return;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) findWeb(g.getChildAt(i), best, bestArea, r);
+        }
+    }
+
+    /**
+     * Прокрутка «пальцем»: медленное перетаскивание без броска по view (координаты локальные,
+     * getRaw — экранные, как у настоящего касания; Compose и WebView понимают оба варианта).
+     * События идут прямо во view, мимо ViewRootImpl, поэтому окно не переходит в режим касаний.
+     */
+    static void swipe(View target, int sign, float left, float right) {
+        int h = target.getHeight();
+        if (h <= 0) return;
+        int[] loc = new int[2];
+        target.getLocationOnScreen(loc);
+        float x = (left + right) / 2f;
+        float from = sign > 0 ? h * 0.78f : h * 0.22f;
+        float to = sign > 0 ? h * 0.22f : h * 0.78f;
+        long t0 = SystemClock.uptimeMillis();
+        int steps = 12;
+        dispatch(target, t0, t0, MotionEvent.ACTION_DOWN, x, from, loc);
+        for (int i = 1; i <= steps; i++) {
+            float y = from + (to - from) * i / steps;
+            dispatch(target, t0, t0 + i * 16L, MotionEvent.ACTION_MOVE, x, y, loc);
+        }
+        // Пауза в конце — скорость ~0, чтобы список не «улетал» броском.
+        dispatch(target, t0, t0 + steps * 16L + 120, MotionEvent.ACTION_MOVE, x, to, loc);
+        dispatch(target, t0, t0 + steps * 16L + 130, MotionEvent.ACTION_UP, x, to, loc);
+    }
+
+    private static void dispatch(View target, long downTime, long time, int action, float x, float y, int[] loc) {
+        MotionEvent e = MotionEvent.obtain(downTime, time, action, x + loc[0], y + loc[1], 0);
+        e.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        e.offsetLocation(-loc[0], -loc[1]);
+        target.dispatchTouchEvent(e);
+        e.recycle();
+    }
+
+    /** Прокрутка содержимого «пальцем» в центре области справа от бокового столбца. */
+    private static boolean swipeContent(View root, int sign) {
+        float left = 0;
+        SideRail rail = SideRail.find(root);
+        if (rail != null && rail.isShown()) {
+            int[] railLoc = new int[2];
+            int[] rootLoc = new int[2];
+            rail.getLocationOnScreen(railLoc);
+            root.getLocationOnScreen(rootLoc);
+            left = railLoc[0] - rootLoc[0] + rail.getWidth();
+        }
+        swipe(root, sign, left, root.getWidth());
+        return true;
+    }
+
     private boolean onUnhandledKey(KeyEvent event) {
         View root = window.peekDecorView();
         if (root == null) return false;
@@ -102,16 +236,22 @@ final class RemoteKeys implements InvocationHandler {
         }
         if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
 
+        boolean vertical = direction == View.FOCUS_UP || direction == View.FOCUS_DOWN;
+        int sign = direction == View.FOCUS_DOWN || direction == View.FOCUS_RIGHT ? 1 : -1;
+
         View focused = root.findFocus();
-        // Без фокуса первую стрелку обрабатывает Android: он сам выберет элемент.
-        if (focused == null) return false;
+        if (focused == null) {
+            // Фокусироваться не на чем (например, открытая статья): просто прокручиваем.
+            if (direction == View.FOCUS_LEFT && focusTabBar(root, null)) return true;
+            if (!vertical) return false;
+            View target = largestScrollable(root, true, sign);
+            if (target != null) return scroll(target, true, sign);
+            return TvMode.isTvDevice() && swipeContent(root, sign);
+        }
         View next = focused.focusSearch(direction);
         if (next != null && next != focused && next.isShown()) {
             return false; // фокус переведёт обычная навигация Android
         }
-
-        boolean vertical = direction == View.FOCUS_UP || direction == View.FOCUS_DOWN;
-        int sign = direction == View.FOCUS_DOWN || direction == View.FOCUS_RIGHT ? 1 : -1;
 
         if (direction == View.FOCUS_LEFT) {
             // Карусель внутри экрана прокручиваем, а с края экрана переходим на панель вкладок.
@@ -123,6 +263,8 @@ final class RemoteKeys implements InvocationHandler {
         View target = scrollableAncestor(focused, vertical, sign, Float.MAX_VALUE);
         if (target == null) target = largestScrollable(root, vertical, sign);
         if (target != null) return scroll(target, vertical, sign);
+        // Compose-списки и статьи не сообщают, что их можно прокрутить: прокручиваем «пальцем».
+        if (vertical && TvMode.isTvDevice()) return swipeContent(root, sign);
         return false;
     }
 
@@ -155,22 +297,19 @@ final class RemoteKeys implements InvocationHandler {
         root.getLocationInWindow(rootLoc);
         float x = r.exactCenterX() + loc[0] - rootLoc[0];
         float y = r.exactCenterY() + loc[1] - rootLoc[1];
-        long now = SystemClock.uptimeMillis();
-        MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0);
-        MotionEvent up = MotionEvent.obtain(now, now + 50, MotionEvent.ACTION_UP, x, y, 0);
-        down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-        up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-        root.dispatchTouchEvent(down);
-        root.dispatchTouchEvent(up);
-        down.recycle();
-        up.recycle();
+        SideRail.tap(root, x, y);
     }
 
-    /** Переход на нижнюю панель вкладок (tab_bar_container), если она есть и фокус не в ней. */
+    /** Переход на боковой столбец вкладок (или нижнюю панель, если столбца нет). */
     private static boolean focusTabBar(View root, View focused) {
+        SideRail rail = SideRail.find(root);
+        if (rail != null && rail.isShown()) {
+            if (focused != null && isDescendant(focused, rail)) return false;
+            return rail.focusRail();
+        }
         if (TvMode.tabBarId == 0) return false;
         View bar = root.findViewById(TvMode.tabBarId);
-        if (bar == null || !bar.isShown() || isDescendant(focused, bar)) return false;
+        if (bar == null || !bar.isShown() || (focused != null && isDescendant(focused, bar))) return false;
         return bar.requestFocus(View.FOCUS_LEFT);
     }
 

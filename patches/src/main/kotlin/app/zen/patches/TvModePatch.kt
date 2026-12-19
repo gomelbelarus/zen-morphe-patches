@@ -21,6 +21,7 @@ import org.w3c.dom.Element
 import java.util.logging.Logger
 
 private const val TV_MODE = "Lapp/zen/extension/tv/TvMode;"
+private const val TV_PLAYER = "Lapp/zen/extension/tv/TvPlayer;"
 private const val EXTENSION_PACKAGE = "Lapp/zen/extension/"
 private const val APPLICATION = "Lcom/yandex/zen/ZenApp;"
 private const val MAIN_ACTIVITY = "com.yandex.zen.ZenMainActivity"
@@ -32,8 +33,10 @@ private const val BANNER = "zen_tv_banner"
 val tvModePatch = patch(
     name = "TV mode",
     description = "Адаптация для Android TV: управление пультом вместо курсора. Рамка вокруг элемента в фокусе " +
-        "(карточки, кнопки, вкладки, элементы Compose), прокрутка лент, статей и «Роликов» стрелками, " +
-        "переход на нижнюю панель вкладок стрелкой влево, ОК работает и на элементах, которые понимают только касания. " +
+        "(карточки, кнопки, вкладки, элементы Compose), вкладки в столбце слева вместо нижней панели, " +
+        "прокрутка лент, статей и «Роликов» стрелками, ОК работает и на элементах, которые понимают только касания. " +
+        "Видео открывается в стороннем плеере (выбор в «Настройки TV») или во встроенном во весь экран: " +
+        "←/→ перемотка, ↑/↓ интерфейс плеера, ОК пауза, «Назад» закрывает плеер. Запрос разрешений на телевизоре. " +
         "Значок и баннер в лаунчере Android TV, без принудительной портретной ориентации на телевизоре.",
     default = false,
 ) {
@@ -55,9 +58,16 @@ val tvModePatch = patch(
         // 3. Диалоги (в т.ч. нижние панели и диалоги Compose): Dialog.onStart → TvMode.onDialogStart.
         val dialogs = ArrayList<String>()
         val orientationCallers = ArrayList<String>()
+        val exoPlayerCandidates = ArrayList<Pair<String, String?>>()
+        val basePlayerCandidates = ArrayList<String>()
         classDefForEach { classDef ->
             if (classDef.type.startsWith(EXTENSION_PACKAGE)) return@classDefForEach
             if (classDef.superclass == DIALOG) dialogs += classDef.type
+            // Имена классов обфусцированы, но атрибут SourceFile сохранён (у вложенных классов он тот же).
+            when (classDef.sourceFile) {
+                "ExoPlayerImpl.java" -> exoPlayerCandidates += classDef.type to classDef.superclass
+                "BasePlayer.java" -> basePlayerCandidates += classDef.type
+            }
             if (classDef.methods.any { method -> method.implementation?.instructions?.any(::isOrientationCall) == true }) {
                 orientationCallers += classDef.type
             }
@@ -108,8 +118,38 @@ val tvModePatch = patch(
             }
         }
 
-        logger.info("TV mode: hooked ${dialogs.size} dialog classes and $orientationCalls orientation calls")
+        // 5. ExoPlayerImpl.setPlayWhenReady → TvPlayer.onPlayWhenReady: сторонний плеер, перемотка с пульта.
+        val basePlayer = basePlayerCandidates.firstOrNull { type -> exoPlayerCandidates.any { it.second == type } }
+        val exoPlayerImpl = exoPlayerCandidates.firstOrNull { it.second == basePlayer }?.first
+        val playerHooked = hookPlayer(exoPlayerImpl, basePlayer)
+
+        logger.info(
+            "TV mode: hooked ${dialogs.size} dialog classes, $orientationCalls orientation calls, " +
+                "player=" + (playerHooked ?: "not found"),
+        )
     }
+}
+
+/**
+ * setPlayWhenReady в ExoPlayerImpl переименован обфускатором; его имя берётся из BasePlayer.play(),
+ * который вызывает setPlayWhenReady(true).
+ */
+private fun hookPlayer(exoPlayerImpl: String?, basePlayer: String?): String? {
+    if (exoPlayerImpl == null || basePlayer == null) return null
+    val play = mutableClassDefBy(basePlayer).methods.firstOrNull {
+        it.name == "play" && it.parameterTypes.isEmpty() && it.implementation != null
+    } ?: return null
+    val setPlayWhenReady = play.implementation!!.instructions.firstNotNullOfOrNull { instruction ->
+        if (instruction.opcode != Opcode.INVOKE_VIRTUAL && instruction.opcode != Opcode.INVOKE_VIRTUAL_RANGE) return@firstNotNullOfOrNull null
+        val ref = instruction.getReference<MethodReference>() ?: return@firstNotNullOfOrNull null
+        if (ref.parameterTypes.map { it.toString() } == listOf("Z") && ref.returnType == "V") ref.name else null
+    } ?: return null
+    val method = mutableClassDefBy(exoPlayerImpl).methods.firstOrNull {
+        it.name == setPlayWhenReady && it.parameterTypes.map { p -> p.toString() } == listOf("Z") &&
+            it.returnType == "V" && it.implementation != null
+    } ?: return null
+    method.addInstructions(0, "invoke-static/range {p0 .. p1}, $TV_PLAYER->onPlayWhenReady(Ljava/lang/Object;Z)V")
+    return "$exoPlayerImpl->$setPlayWhenReady(Z)V"
 }
 
 private fun isOrientationCall(instruction: com.android.tools.smali.dexlib2.iface.instruction.Instruction): Boolean {

@@ -12,8 +12,11 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.View;
+import android.view.ViewTreeObserver;
 import android.view.Window;
 
+import java.lang.ref.WeakReference;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -25,7 +28,10 @@ import java.util.WeakHashMap;
  *   <li>{@link RemoteKeys} перехватывает кнопки пульта: если стрелке некуда перевести фокус,
  *       прокручивает список/статью/«Ролики», переходит на нижнюю панель вкладок,
  *       а ОК на элементе, который понимает только касания, превращает в касание;</li>
- *   <li>на телевизоре отключает принудительную портретную ориентацию.</li>
+ *   <li>на телевизоре отключает принудительную портретную ориентацию;</li>
+ *   <li>{@link SideRail} — вкладки в столбце слева вместо нижней панели;</li>
+ *   <li>{@link TvPlayer} — видео в стороннем плеере или управление встроенным с пульта;</li>
+ *   <li>{@link TvSettings} — выбор плеера и запрос разрешений.</li>
  * </ul>
  *
  * Вызывается из байткода, который добавляет патч (ZenApp.onCreate, Dialog.onStart,
@@ -37,7 +43,10 @@ public final class TvMode {
 
     private static boolean tv;
     private static boolean installed;
+    private static Application application;
+    private static WeakReference<Activity> resumed = new WeakReference<>(null);
     static int tabBarId;
+    static int tabNavContainerId;
     static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     /** Окна, к которым уже подключены рамка и кнопки. */
@@ -50,13 +59,28 @@ public final class TvMode {
         if (installed) return;
         installed = true;
         try {
+            application = app;
             tv = isTv(app);
             tabBarId = app.getResources().getIdentifier("tab_bar_container", "id", app.getPackageName());
+            tabNavContainerId = app.getResources().getIdentifier("tab_nav_container", "id", app.getPackageName());
             app.registerActivityLifecycleCallbacks(new Callbacks());
             Log.i(TAG, "installed, tv=" + tv);
         } catch (Throwable t) {
             Log.e(TAG, "install failed", t);
         }
+    }
+
+    /** Телевизор (определяется один раз при запуске). */
+    public static boolean isTvDevice() {
+        return tv;
+    }
+
+    static Application app() {
+        return application;
+    }
+
+    static Activity resumedActivity() {
+        return resumed.get();
     }
 
     /** Вместо Activity.setRequestedOrientation: на телевизоре портретные режимы игнорируются. */
@@ -89,7 +113,23 @@ public final class TvMode {
             RemoteKeys.wrap(window);
             if (window.peekDecorView() != null && !WINDOWS.containsKey(window)) {
                 WINDOWS.put(window, Boolean.TRUE);
-                FocusHighlighter.attach(window.getDecorView());
+                final View decor = window.getDecorView();
+                FocusHighlighter.attach(decor);
+                if (tv) {
+                    // Нижняя панель вкладок → боковой столбец (экран вкладок создаётся позже окна).
+                    decor.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
+                        private SideRail rail;
+
+                        @Override public void onGlobalLayout() {
+                            try {
+                                if (rail == null || !rail.isAttachedToWindow()) rail = SideRail.install(decor);
+                                if (rail != null) rail.syncVisibility();
+                            } catch (Throwable t) {
+                                Log.e(TAG, "rail", t);
+                            }
+                        }
+                    });
+                }
             }
         } catch (Throwable t) {
             Log.e(TAG, "attach", t);
@@ -129,11 +169,22 @@ public final class TvMode {
         }
 
         @Override public void onActivityResumed(Activity activity) {
+            resumed = new WeakReference<>(activity);
             // Окно могло получить новый Window.Callback после onCreate.
             attach(activity.getWindow());
+            if (!tv) return;
+            try {
+                TvPlayer.onActivityResumed(activity);
+                if (activity.getClass().getName().endsWith("ZenMainActivity")) TvSettings.onFirstResume(activity);
+            } catch (Throwable t) {
+                Log.e(TAG, "resumed", t);
+            }
         }
 
-        @Override public void onActivityPaused(Activity activity) {}
+        @Override public void onActivityPaused(Activity activity) {
+            if (resumed.get() == activity) resumed = new WeakReference<>(null);
+            TvSettings.onActivityPaused();
+        }
         @Override public void onActivityStopped(Activity activity) {}
         @Override public void onActivitySaveInstanceState(Activity activity, Bundle outState) {}
         @Override public void onActivityDestroyed(Activity activity) {}

@@ -73,6 +73,7 @@ final class FocusHighlighter extends Drawable implements
         if (root.isInTouchMode()) return false;
         View f = root.findFocus();
         if (f == null || f == root || !f.isShown() || f.getWidth() == 0) return false;
+        if (f instanceof SideRail) return false; // столбец вкладок рисует рамку сам
 
         if (f instanceof TextView) f.getDrawingRect(tmp); else f.getFocusedRect(tmp);
         tmp.offset(-f.getScrollX(), -f.getScrollY());
