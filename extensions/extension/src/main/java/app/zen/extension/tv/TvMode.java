@@ -93,6 +93,22 @@ public final class TvMode {
         activity.setRequestedOrientation(orientation);
     }
 
+    /**
+     * Из ZenMainActivity.onUserLeaveHint: объект перехода в «картинку в картинке». null — не переходить:
+     * на телевизоре, когда видео открывается в стороннем плеере (иначе встроенный играет в мини-окне поверх).
+     */
+    public static Object filterLeaveHint(Object pip) {
+        try {
+            if (tv && pip != null && TvPlayer.externalLaunchRecent()) {
+                TvLog.add("Мини-окно встроенного плеера пропущено: открыт сторонний плеер");
+                return null;
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "leave hint", t);
+        }
+        return pip;
+    }
+
     /** Из onStart() диалогов: рамка фокуса и кнопки пульта в окне диалога. */
     public static void onDialogStart(final Dialog dialog) {
         try {
@@ -131,6 +147,7 @@ public final class TvMode {
                             try {
                                 ListFocus.sync(decor);
                                 TvPlayer.onLayout(decor);
+                                TvWeb.sync(decor);
                             } catch (Throwable t) {
                                 Log.e(TAG, "layout", t);
                             }

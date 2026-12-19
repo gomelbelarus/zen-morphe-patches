@@ -66,6 +66,8 @@ public final class TvPlayer {
     private static Class<?> reflectedClass;
 
     private static String lastExternalUri;
+    /** Ссылки, которые сторонний плеер не смог открыть (вернулся сразу): для них — встроенный плеер. */
+    private static final java.util.Set<String> failedExternal = new java.util.HashSet<>();
     private static long suppressExternalUntil;
     private static boolean closeViewerOnReturn;
     private static Object fullscreenDoneFor;
@@ -76,9 +78,15 @@ public final class TvPlayer {
 
     // ---------- вызывается из байткода ExoPlayerImpl ----------
 
-    public static void onPlayWhenReady(Object player, boolean play) {
+    public static boolean onPlayWhenReady(Object player, boolean play) {
         try {
-            if (!TvMode.isTvDevice()) return;
+            if (!TvMode.isTvDevice()) return play;
+            if (play && closeViewerOnReturn && active.get() == player) {
+                // Видео открыто в стороннем плеере: встроенный не играет параллельно (в том числе в мини-окне).
+                TvLog.add("Плеер: встроенный плеер не запускаю — видео в стороннем плеере");
+                playWhenReady = false;
+                return false;
+            }
             if (play) {
                 active = new WeakReference<>(player);
                 Looper looper = Looper.myLooper();
@@ -93,6 +101,7 @@ public final class TvPlayer {
         } catch (Throwable t) {
             Log.e(TvMode.TAG, "player hook", t);
         }
+        return play;
     }
 
     // ---------- рефлексия ----------
@@ -146,6 +155,53 @@ public final class TvPlayer {
     }
 
     /** Ссылка на поток: Uri внутри MediaItem (localConfiguration.uri) на глубине до двух полей. */
+    /** Все ссылки http(s) на поток в MediaItem (uri, localConfiguration, метаданные, tag). */
+    private static void collectUris(Object o, int depth, java.util.List<String> out, java.util.Set<Object> seen) {
+        if (o == null || out.size() > 40) return;
+        if (o instanceof Uri || o instanceof String) {
+            String s = String.valueOf(o);
+            if ((s.startsWith("http://") || s.startsWith("https://")) && !out.contains(s)) out.add(s);
+            return;
+        }
+        if (depth == 0 || o instanceof Number || o instanceof Boolean || o.getClass().isArray() || !seen.add(o)) return;
+        if (o instanceof java.util.Collection) {
+            for (Object e : (java.util.Collection<?>) o) collectUris(e, depth - 1, out, seen);
+            return;
+        }
+        if (o instanceof java.util.Map) {
+            for (Object e : ((java.util.Map<?, ?>) o).values()) collectUris(e, depth - 1, out, seen);
+            return;
+        }
+        String cn = o.getClass().getName();
+        if (cn.startsWith("java.") || cn.startsWith("android.") || cn.startsWith("kotlin.")) return;
+        for (Class<?> c = o.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Field f : c.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive()) continue;
+                try {
+                    f.setAccessible(true);
+                    collectUris(f.get(o), depth - 1, out, seen);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /**
+     * Какая ссылка лучше подходит стороннему плееру: HLS (.m3u8) и MP4 понимают все плееры, DASH (.mpd) —
+     * немногие; картинки, субтитры, статистика и служебные адреса не подходят вовсе.
+     */
+    static int streamRank(String s) {
+        String l = s.toLowerCase(Locale.ROOT);
+        if (l.matches(".*\\.(jpe?g|png|webp|gif|vtt|srt|js|json|css|html?)(\\?.*)?$")) return -1;
+        if (l.contains("/stat") || l.contains("loguv") || l.contains("avatars.") || l.contains("/get-zen_doc")
+                || l.contains("pixel") || l.contains("/thumb") || l.contains("preview")) return -1;
+        if (l.contains(".m3u8") || l.contains("m3u8-aapl") || l.contains("type=hls") || l.contains("/hls")) return 50;
+        if (l.contains(".mp4")) return 40;
+        if (l.contains("okcdn.ru") || l.contains("odkl.ru") || l.contains("vod-content") || l.contains("vh-")) return 30;
+        if (l.contains(".mpd") || l.contains("type=dash") || l.contains("/dash")) return 10;
+        return 20;
+    }
+
     private static Uri findUri(Object o, int depth) {
         if (o == null) return null;
         if (o instanceof Uri) return (Uri) o;
@@ -237,8 +293,24 @@ public final class TvPlayer {
                 return;
             }
             Object item = currentMediaItem.invoke(player);
-            final Uri uri = findUri(item, 3);
-            final String mime = findMime(item, 3);
+            Uri main = findUri(item, 3);
+            java.util.List<String> all = new java.util.ArrayList<>();
+            if (main != null) all.add(main.toString());
+            collectUris(item, 5, all, java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Object, Boolean>()));
+            String best = null;
+            int bestRank = -1;
+            for (String c : all) {
+                int r = streamRank(c);
+                if (r > bestRank) { bestRank = r; best = c; }
+            }
+            final Uri uri = best != null ? Uri.parse(best) : main;
+            String foundMime = findMime(item, 3);
+            if (uri != null && main != null && !uri.equals(main)) {
+                foundMime = null; // MIME относится к основной ссылке
+                TvLog.add("Плеер: вместо " + cut(main.toString()) + " выбрана " + cut(uri.toString()));
+            }
+            if (all.size() > 1) TvLog.add("Плеер: ссылок в MediaItem — " + all.size());
+            final String mime = foundMime;
             if (uri == null) {
                 TvLog.add("Плеер (" + why + "): нет ссылки на поток в " + (item == null ? "null" : item.getClass().getName()));
                 return;
@@ -282,6 +354,18 @@ public final class TvPlayer {
         return null;
     }
 
+    private static String cut(String s) {
+        return s.length() > 90 ? s.substring(0, 90) + "…" : s;
+    }
+
+    /** Время запуска стороннего плеера: в эти секунды «Дзен» не уходит в «картинку в картинке». */
+    private static long externalLaunchAt;
+    private static long externalPosition;
+
+    static boolean externalLaunchRecent() {
+        return externalLaunchAt != 0 && SystemClock.uptimeMillis() - externalLaunchAt < 6000;
+    }
+
     private static void openExternal(final Object player, Uri uri, String mime, String why) {
         Activity activity = TvMode.resumedActivity();
         if (activity == null) return;
@@ -303,14 +387,20 @@ public final class TvPlayer {
         long now = SystemClock.uptimeMillis();
         if (now < suppressExternalUntil && s.equals(lastExternalUri)) return;
 
-        Intent intent = TvSettings.playerIntent(activity, uri, mime);
+        if (failedExternal.contains(s)) {
+            TvLog.add("Плеер (" + why + "): сторонний плеер уже не смог открыть это видео — встроенный");
+            return;
+        }
+        Intent intent = TvSettings.playerIntent(activity, uri, mime, position);
         if (intent == null) return; // выбран встроенный плеер
         TvLog.add("Плеер (" + why + "): открываю " + describe(intent) + ", " + (mime == null ? "" : mime + ", ")
-                + (s.length() > 70 ? s.substring(0, 70) + "…" : s));
+                + cut(s));
         onPlayer(new Runnable() {
             @Override public void run() { invoke(pauseMethod, player); }
         });
         try {
+            externalLaunchAt = SystemClock.uptimeMillis();
+            externalPosition = position;
             activity.startActivity(intent);
             lastExternalUri = s;
             suppressExternalUntil = now + 15_000;
@@ -384,6 +474,18 @@ public final class TvPlayer {
         if (!closeViewerOnReturn) return;
         closeViewerOnReturn = false;
         suppressExternalUntil = SystemClock.uptimeMillis() + 3000;
+        long away = SystemClock.uptimeMillis() - externalLaunchAt;
+        if (away < 7000 && lastExternalUri != null) {
+            // Сторонний плеер закрылся почти сразу — видео он открыть не смог. Продолжаем во встроенном.
+            failedExternal.add(lastExternalUri);
+            TvLog.add("Плеер: сторонний плеер вернулся через " + away / 1000 + " с — продолжаю во встроенном");
+            Toast.makeText(activity, "Сторонний плеер не открыл видео — включён встроенный плеер", Toast.LENGTH_LONG).show();
+            final Object p = active.get();
+            if (p != null) onPlayer(new Runnable() {
+                @Override public void run() { invoke(playMethod, p); }
+            });
+            return;
+        }
         TvMode.MAIN.postDelayed(new Runnable() {
             @Override public void run() {
                 try {

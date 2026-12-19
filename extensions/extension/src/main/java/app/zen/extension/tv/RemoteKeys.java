@@ -62,8 +62,17 @@ final class RemoteKeys implements InvocationHandler {
         if (args != null && args.length == 1 && args[0] instanceof KeyEvent
                 && "dispatchKeyEvent".equals(method.getName())) {
             KeyEvent event = (KeyEvent) args[0];
+            final int dir = arrowDirection(event);
+            android.graphics.Rect before = null;
             try {
                 if (beforeApp(event)) return true;
+                if (dir != 0 && TvMode.isTvDevice()) {
+                    View root = window.peekDecorView();
+                    if (root != null) {
+                        before = focusRect(root);
+                        if (preferCompose(root, dir, before)) return true;
+                    }
+                }
             } catch (Throwable t) {
                 Log.e(TvMode.TAG, "key (before)", t);
             }
@@ -75,6 +84,7 @@ final class RemoteKeys implements InvocationHandler {
                     Log.e(TvMode.TAG, "key", t);
                 }
             }
+            if (dir != 0 && TvMode.isTvDevice()) splitAfterMove(dir, before);
             return handled;
         }
         if (method.getDeclaringClass() == Object.class) {
@@ -82,6 +92,71 @@ final class RemoteKeys implements InvocationHandler {
             if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
         }
         return call(method, args);
+    }
+
+    private static int arrowDirection(KeyEvent event) {
+        if (event.getAction() != KeyEvent.ACTION_DOWN) return 0;
+        switch (event.getKeyCode()) {
+            case KeyEvent.KEYCODE_DPAD_UP: return View.FOCUS_UP;
+            case KeyEvent.KEYCODE_DPAD_DOWN: return View.FOCUS_DOWN;
+            case KeyEvent.KEYCODE_DPAD_LEFT: return View.FOCUS_LEFT;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return View.FOCUS_RIGHT;
+            default: return 0;
+        }
+    }
+
+    /** Прямоугольник элемента в фокусе в координатах корня (null — ничего не выбрано). */
+    static android.graphics.Rect focusRect(View root) {
+        android.graphics.Rect r = new android.graphics.Rect();
+        if (VirtualFocus.rect(root, r)) return r;
+        View f = root.findFocus();
+        if (f == null || f == root) return null;
+        if (f instanceof TextView) f.getDrawingRect(r); else f.getFocusedRect(r);
+        r.offset(-f.getScrollX(), -f.getScrollY());
+        int[] loc = new int[2];
+        int[] rootLoc = new int[2];
+        f.getLocationInWindow(loc);
+        root.getLocationInWindow(rootLoc);
+        r.offset(loc[0] - rootLoc[0], loc[1] - rootLoc[1]);
+        return r;
+    }
+
+    /**
+     * Перед обычной навигацией: если в нужной стороне ближе обычного следующего элемента есть элемент Compose,
+     * который пульт сам не выбирает (рубрики «Видео» и «Статей», строки блока новостей), — выбрать его.
+     * Внутри Compose с собственным фокусом навигацию оставляем приложению.
+     */
+    private boolean preferCompose(View root, int dir, android.graphics.Rect from) {
+        if (from == null || VirtualFocus.isActive(root)) return false;
+        View f = root.findFocus();
+        if (f == null || f instanceof SideRail || TvPlayer.isPlayerMode(root)) return false;
+        for (View v = f; v != null; v = v.getParent() instanceof View ? (View) v.getParent() : null) {
+            if (VirtualFocus.isComposeRoot(v)) return false;
+        }
+        View next = f.focusSearch(dir);
+        if (next == null || next == f || !next.isShown()) return false; // это решит onUnhandledKey
+        return VirtualFocus.tryEnterFrom(root, from, dir, next);
+    }
+
+    /**
+     * После перехода: в фокусе оказался целый блок (карточка со списком новостей, экран Compose без выбранного
+     * элемента) — выбираем его строку, ближайшую к прежнему положению.
+     */
+    private void splitAfterMove(final int dir, final android.graphics.Rect before) {
+        final View root = window.peekDecorView();
+        if (root == null) return;
+        TvMode.MAIN.post(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (VirtualFocus.isActive(root) || root.isInTouchMode()) return;
+                    View f = root.findFocus();
+                    if (f == null || f == root || f instanceof SideRail || TvPlayer.isPlayerMode(root)) return;
+                    VirtualFocus.splitFocused(root, f, before, dir);
+                } catch (Throwable t) {
+                    Log.w(TvMode.TAG, "split", t);
+                }
+            }
+        });
     }
 
     private Object call(Method method, Object[] args) throws Throwable {
@@ -107,6 +182,8 @@ final class RemoteKeys implements InvocationHandler {
                 return TvPlayer.onKey(activity, root, event);
             }
         }
+        if (VirtualFocus.onKey(root, event)) return true;
+        if (code == KeyEvent.KEYCODE_BACK && onBack(root, event)) return true;
         if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
             View focused = root.findFocus();
             View web = focused != null && isWebView(focused) ? focused : null;
@@ -240,6 +317,7 @@ final class RemoteKeys implements InvocationHandler {
             }
         }
         if (focused == null) {
+            if (TvMode.isTvDevice() && enterComposeInsteadOfScroll(root, null, direction, vertical, sign)) return true;
             // Фокусироваться не на чем (например, открытая статья): просто прокручиваем.
             if (direction == View.FOCUS_LEFT && focusTabBar(root, null)) return true;
             if (!vertical) return false;
@@ -255,6 +333,7 @@ final class RemoteKeys implements InvocationHandler {
         if (focused instanceof ViewGroup && ListFocus.isRecycler(focused.getClass()) && hasFocusableChild((ViewGroup) focused)) {
             if (((ViewGroup) focused).requestFocus(direction) && root.findFocus() != focused) return true;
         }
+        if (TvMode.isTvDevice() && enterComposeInsteadOfScroll(root, focused, direction, vertical, sign)) return true;
 
         if (direction == View.FOCUS_LEFT) {
             // Карусель внутри экрана прокручиваем, а с края экрана переходим на панель вкладок.
@@ -269,6 +348,143 @@ final class RemoteKeys implements InvocationHandler {
         // Compose-списки и статьи не сообщают, что их можно прокрутить: прокручиваем «пальцем».
         if (vertical && TvMode.isTvDevice()) return swipeContent(root, sign);
         return false;
+    }
+
+    /**
+     * Обычной навигации некуда идти. Элемент Compose в этой стороне выбираем, если он внутри того, что
+     * прокручивалось бы (строки внутри ленты), или если прокручивать уже нечего (рубрики над лентой).
+     */
+    private static boolean enterComposeInsteadOfScroll(View root, View focused, int dir, boolean vertical, int sign) {
+        android.graphics.Rect from = focusRect(root);
+        if (from == null) {
+            // Ничего не выбрано: первый элемент Compose от края экрана.
+            from = new android.graphics.Rect(0, 0, root.getWidth(), 0);
+            if (dir == View.FOCUS_UP) from.set(0, root.getHeight(), root.getWidth(), root.getHeight());
+            else if (dir != View.FOCUS_DOWN) return false;
+        }
+        VirtualFocus.Target t = VirtualFocus.best(root, from, dir, null, null);
+        if (t == null) return false;
+        View scroller = focused != null ? scrollableAncestor(focused, vertical, sign, Float.MAX_VALUE) : null;
+        if (scroller == null) scroller = largestScrollable(root, vertical, sign);
+        if (scroller != null) {
+            android.graphics.Rect s = new android.graphics.Rect();
+            if (!scroller.getGlobalVisibleRect(s)) return false;
+            if (!s.contains(t.rect.centerX(), t.rect.centerY())) return false;
+            // Далеко внизу (за пределами экрана, но в списке) — сначала прокрутка.
+            if (vertical && VirtualFocus.score(from, t.rect, dir) > 13L * root.getHeight() * root.getHeight()) return false;
+        }
+        return VirtualFocus.select(root, t);
+    }
+
+    // ---------- «Назад» ----------
+
+    private boolean backWouldExit;
+    private static long exitArmedAt;
+
+    /**
+     * «Назад» на телевизоре не закрывает приложение сразу. Если у «Дзена» нет своего обработчика (экран —
+     * корень вкладки) и «Назад» закрыл бы приложение: с другой вкладки — переход на «Главную», на «Главной» —
+     * подсказка «нажмите ещё раз», и только второе нажатие выходит.
+     */
+    private boolean onBack(View root, KeyEvent event) {
+        Activity activity = TvMode.resumedActivity();
+        if (activity == null || activity.getWindow() != window || !activity.isTaskRoot()) return false;
+        long now = SystemClock.uptimeMillis();
+        boolean armed = now - exitArmedAt < 2500;
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            if (event.getRepeatCount() == 0) backWouldExit = !armed && wouldExit(activity);
+            return backWouldExit;
+        }
+        if (event.getAction() != KeyEvent.ACTION_UP || !backWouldExit) return false;
+        backWouldExit = false;
+        SideRail rail = SideRail.forRoot(root);
+        int current = rail != null ? rail.currentTab() : -1;
+        if (current > 0 && rail.selectTab(0)) {
+            TvLog.add("«Назад»: корень вкладки — переход на первую вкладку");
+            return true;
+        }
+        exitArmedAt = now;
+        android.widget.Toast.makeText(activity, "Нажмите «Назад» ещё раз, чтобы выйти", android.widget.Toast.LENGTH_SHORT).show();
+        return true;
+    }
+
+    /** У OnBackPressedDispatcher нет включённых обработчиков — «Назад» завершит активити. */
+    private static boolean wouldExit(Activity activity) {
+        try {
+            Method get = null;
+            for (Class<?> c = activity.getClass(); c != null && get == null; c = c.getSuperclass()) {
+                for (Method m : c.getDeclaredMethods()) {
+                    if ("getOnBackPressedDispatcher".equals(m.getName()) && m.getParameterTypes().length == 0) { get = m; break; }
+                }
+            }
+            if (get == null) return false;
+            get.setAccessible(true);
+            Object dispatcher = get.invoke(activity);
+            if (dispatcher == null) return false;
+            boolean foundList = false;
+            for (java.lang.reflect.Field f : dispatcher.getClass().getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                f.setAccessible(true);
+                Object v = f.get(dispatcher);
+                if (!(v instanceof Iterable)) continue;
+                foundList = true;
+                for (Object cb : (Iterable<?>) v) {
+                    if (cb != null && callbackEnabled(cb)) return false;
+                }
+            }
+            return foundList;
+        } catch (Throwable t) {
+            Log.w(TvMode.TAG, "back check", t);
+            return false;
+        }
+    }
+
+    private static boolean callbackEnabled(Object cb) throws IllegalAccessException {
+        Class<?> base = cb.getClass();
+        while (base.getSuperclass() != null && base.getSuperclass() != Object.class) base = base.getSuperclass();
+        for (java.lang.reflect.Field f : base.getDeclaredFields()) {
+            if (f.getType() == boolean.class && !java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                f.setAccessible(true);
+                return f.getBoolean(cb);
+            }
+        }
+        return true; // неизвестно — считаем, что приложение обработает само
+    }
+
+    // ---------- помощники для VirtualFocus ----------
+
+    /** Прокрутить список, в котором лежит host (или самый большой на экране). */
+    static boolean scrollFor(View root, View host, int sign) {
+        View target = host != null ? scrollableAncestor(host, true, sign, Float.MAX_VALUE) : null;
+        if (target == null) target = largestScrollable(root, true, sign);
+        if (target != null) return scroll(target, true, sign);
+        return swipeContent(root, sign);
+    }
+
+    /** Горизонтальная прокрутка «пальцем» по строке y (карусели Compose: рубрики, сюжеты). */
+    static void swipeHorizontal(View root, int y, int sign) {
+        int w = root.getWidth();
+        if (w <= 0) return;
+        int[] loc = new int[2];
+        root.getLocationOnScreen(loc);
+        float from = sign > 0 ? w * 0.7f : w * 0.3f;
+        float to = sign > 0 ? w * 0.35f : w * 0.65f;
+        long t0 = SystemClock.uptimeMillis();
+        int steps = 10;
+        dispatchXY(root, t0, t0, MotionEvent.ACTION_DOWN, from, y, loc);
+        for (int i = 1; i <= steps; i++) {
+            dispatchXY(root, t0, t0 + i * 16L, MotionEvent.ACTION_MOVE, from + (to - from) * i / steps, y, loc);
+        }
+        dispatchXY(root, t0, t0 + steps * 16L + 120, MotionEvent.ACTION_MOVE, to, y, loc);
+        dispatchXY(root, t0, t0 + steps * 16L + 130, MotionEvent.ACTION_UP, to, y, loc);
+    }
+
+    private static void dispatchXY(View target, long downTime, long time, int action, float x, float y, int[] loc) {
+        MotionEvent e = MotionEvent.obtain(downTime, time, action, x + loc[0], y + loc[1], 0);
+        e.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        e.offsetLocation(-loc[0], -loc[1]);
+        target.dispatchTouchEvent(e);
+        e.recycle();
     }
 
     /** ОК на элементе, который не обрабатывает нажатие (только жесты касанием) → касание. */
@@ -291,6 +507,16 @@ final class RemoteKeys implements InvocationHandler {
     }
 
     private static void tapCenter(View root, View focused) {
+        // Карточка ленты: касание по заголовку, а не по центру — в центре часто фото, и вместо статьи
+        // открывался полноэкранный просмотр картинки.
+        TextView title = focused instanceof ViewGroup ? titleIn((ViewGroup) focused, null) : null;
+        if (title != null) {
+            android.graphics.Rect t = new android.graphics.Rect();
+            if (title.getGlobalVisibleRect(t)) {
+                SideRail.tap(root, t.exactCenterX(), t.exactCenterY());
+                return;
+            }
+        }
         android.graphics.Rect r = new android.graphics.Rect();
         if (focused instanceof TextView) focused.getDrawingRect(r); else focused.getFocusedRect(r);
         r.offset(-focused.getScrollX(), -focused.getScrollY());
@@ -301,6 +527,25 @@ final class RemoteKeys implements InvocationHandler {
         float x = r.exactCenterX() + loc[0] - rootLoc[0];
         float y = r.exactCenterY() + loc[1] - rootLoc[1];
         SideRail.tap(root, x, y);
+    }
+
+    /** Самый «заголовочный» текст внутри карточки: видимый, длиннее 12 символов, с самым крупным шрифтом. */
+    private static TextView titleIn(ViewGroup g, TextView best) {
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View c = g.getChildAt(i);
+            if (!c.isShown()) continue;
+            if (c instanceof TextView) {
+                TextView tv = (TextView) c;
+                CharSequence text = tv.getText();
+                if (text != null && text.length() >= 12 && (best == null || tv.getTextSize() > best.getTextSize()
+                        || tv.getTextSize() == best.getTextSize() && tv.getTop() < best.getTop())) {
+                    best = tv;
+                }
+            } else if (c instanceof ViewGroup) {
+                best = titleIn((ViewGroup) c, best);
+            }
+        }
+        return best;
     }
 
     /** Выдвинуть боковую панель вкладок (или перейти на нижнюю панель, если боковой нет). */

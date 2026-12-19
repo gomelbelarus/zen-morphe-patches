@@ -25,6 +25,7 @@ private const val TV_PLAYER = "Lapp/zen/extension/tv/TvPlayer;"
 private const val EXTENSION_PACKAGE = "Lapp/zen/extension/"
 private const val APPLICATION = "Lcom/yandex/zen/ZenApp;"
 private const val MAIN_ACTIVITY = "com.yandex.zen.ZenMainActivity"
+private const val MAIN_ACTIVITY_TYPE = "Lcom/yandex/zen/ZenMainActivity;"
 private const val DIALOG = "Landroid/app/Dialog;"
 private const val ACTIVITY = "Landroid/app/Activity;"
 private const val BANNER = "zen_tv_banner"
@@ -32,13 +33,15 @@ private const val BANNER = "zen_tv_banner"
 @Suppress("unused")
 val tvModePatch = patch(
     name = "TV mode",
-    description = "Адаптация для Android TV: управление пультом вместо курсора. Рамка вокруг элемента в фокусе " +
-        "(карточки, кнопки, вкладки, элементы Compose); карточки лент выбираются стрелками. Вместо нижней панели — выдвижная " +
-        "панель вкладок слева с крупными кнопками-названиями (стрелка влево, прячется сама), " +
-        "прокрутка лент, статей и «Роликов» стрелками, ОК работает и на элементах, которые понимают только касания. " +
-        "Видео открывается в стороннем плеере (выбор в «Настройки TV») или во встроенном во весь экран: " +
-        "←/→ перемотка, ↑/↓ интерфейс плеера, ОК пауза, «Назад» закрывает плеер. Разрешения запрашиваются при первом запуске. " +
-        "Значок и баннер в лаунчере Android TV, без принудительной портретной ориентации на телевизоре.",
+    description = "Адаптация для Android TV: управление пультом вместо курсора. Рамка вокруг элемента в фокусе повторяет его " +
+        "форму (карточки, кнопки-«таблетки», вкладки, элементы Compose); карточки лент, строки блока новостей и " +
+        "рубрики «Видео» и «Статей» выбираются стрелками. Вместо нижней панели — выдвижная панель вкладок слева с " +
+        "крупными кнопками-названиями (стрелка влево, прячется сама), прокрутка лент, статей и «Роликов» " +
+        "стрелками, ОК работает и на элементах, которые понимают только касания. «Назад» возвращает на шаг назад и " +
+        "не закрывает приложение сразу. Статьи: обложка не выше 60% экрана, текст виден сразу. Видео открывается в " +
+        "стороннем плеере (выбор в «Настройки TV») или во встроенном во весь экран: ←/→ перемотка, ↑/↓ интерфейс " +
+        "плеера, ОК пауза, «Назад» закрывает плеер. Разрешения запрашиваются при первом запуске. Значок и баннер в " +
+        "лаунчере Android TV, без принудительной портретной ориентации на телевизоре.",
     default = false,
 ) {
     compatibleWith(ZEN_COMPATIBILITY)
@@ -124,11 +127,44 @@ val tvModePatch = patch(
         val exoPlayerImpl = exoPlayerCandidates.firstOrNull { it.second == basePlayer }?.first
         val playerHooked = hookPlayer(exoPlayerImpl, basePlayer)
 
+        // 6. ZenMainActivity.onUserLeaveHint (переход в «картинку в картинке»): не уходить в мини-окно,
+        //    когда открывается сторонний плеер, — иначе встроенный продолжает играть поверх него.
+        val pipHooked = hookLeaveHint()
+
         logger.info(
             "TV mode: hooked ${dialogs.size} dialog classes, $orientationCalls orientation calls, " +
-                "player=" + (playerHooked ?: "not found"),
+                "player=" + (playerHooked ?: "not found") + ", leaveHint=" + pipHooked,
         )
     }
+}
+
+/**
+ * В onUserLeaveHint главной активити объект «картинки в картинке» получается вызовом метода и проверяется
+ * на null. После получения он пропускается через TvMode.filterLeaveHint, который возвращает null, если
+ * уход в мини-окно нужно пропустить.
+ */
+private fun hookLeaveHint(): Boolean {
+    val activity = runCatching { mutableClassDefBy(MAIN_ACTIVITY_TYPE) }.getOrNull() ?: return false
+    val method = activity.methods.firstOrNull {
+        it.name == "onUserLeaveHint" && it.parameterTypes.isEmpty() && it.implementation != null
+    } ?: return false
+    val instructions = method.instructions.toList()
+    val index = instructions.indexOfFirst { it.opcode == Opcode.MOVE_RESULT_OBJECT }
+    if (index <= 0) return false
+    val ref = instructions[index - 1].getReference<MethodReference>() ?: return false
+    val type = ref.returnType
+    if (!type.startsWith("L")) return false
+    val register = (instructions[index] as com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction).registerA
+    if (register > 15) return false
+    method.addInstructions(
+        index + 1,
+        """
+            invoke-static {v$register}, $TV_MODE->filterLeaveHint(Ljava/lang/Object;)Ljava/lang/Object;
+            move-result-object v$register
+            check-cast v$register, $type
+        """,
+    )
+    return true
 }
 
 /**
@@ -149,7 +185,13 @@ private fun hookPlayer(exoPlayerImpl: String?, basePlayer: String?): String? {
         it.name == setPlayWhenReady && it.parameterTypes.map { p -> p.toString() } == listOf("Z") &&
             it.returnType == "V" && it.implementation != null
     } ?: return null
-    method.addInstructions(0, "invoke-static/range {p0 .. p1}, $TV_PLAYER->onPlayWhenReady(Ljava/lang/Object;Z)V")
+    method.addInstructions(
+        0,
+        """
+            invoke-static/range {p0 .. p1}, $TV_PLAYER->onPlayWhenReady(Ljava/lang/Object;Z)Z
+            move-result p1
+        """,
+    )
     return "$exoPlayerImpl->$setPlayWhenReady(Z)V"
 }
 

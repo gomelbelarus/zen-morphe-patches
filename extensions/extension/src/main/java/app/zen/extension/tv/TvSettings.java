@@ -61,12 +61,26 @@ final class TvSettings {
     }
 
     /** Intent для стороннего плеера или null, если выбран встроенный. */
-    static Intent playerIntent(Context c, Uri uri, String mimeType) {
+    static Intent playerIntent(Context c, Uri uri, String mimeType, long positionMs) {
         String choice = player(c);
         if (PLAYER_INTERNAL.equals(choice)) return null;
         Intent view = new Intent(Intent.ACTION_VIEW);
         view.setDataAndType(uri, mimeType != null ? mimeType : mime(uri));
         view.putExtra("title", "Дзен");
+        // Заголовки запроса, как у встроенного плеера (MX Player, Just Player, mpv, Kodi их понимают).
+        String ua = System.getProperty("http.agent");
+        if (ua == null || ua.isEmpty()) ua = "Mozilla/5.0 (Linux; Android " + android.os.Build.VERSION.RELEASE + ")";
+        view.putExtra("headers", new String[]{"User-Agent", ua, "Referer", "https://dzen.ru/", "Origin", "https://dzen.ru"});
+        android.os.Bundle h = new android.os.Bundle();
+        h.putString("User-Agent", ua);
+        h.putString("Referer", "https://dzen.ru/");
+        view.putExtra(android.provider.Browser.EXTRA_HEADERS, h);
+        view.putExtra("http-user-agent", ua);
+        // Продолжить с того же места (MX Player / Just Player: position, VLC: from_start=false + position).
+        if (positionMs > 3000) {
+            view.putExtra("position", (int) Math.min(Integer.MAX_VALUE, positionMs));
+            view.putExtra("from_start", false);
+        }
         view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         if (!PLAYER_ASK.equals(choice)) {
             ComponentName cn = ComponentName.unflattenFromString(choice);

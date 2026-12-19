@@ -35,6 +35,10 @@ final class FocusHighlighter extends Drawable implements
     private final int[] loc = new int[2];
     private final int[] rootLoc = new int[2];
     private boolean shown;
+    /** Радиус скругления рамки: повторяет форму элемента (у «таблеток» — половина высоты). */
+    private float radius;
+    private float drawnRadius = -1;
+    private final android.graphics.Outline outline = new android.graphics.Outline();
 
     static void attach(View decor) {
         if (!(decor instanceof ViewGroup)) return;
@@ -61,8 +65,9 @@ final class FocusHighlighter extends Drawable implements
     /** Пересчитывает рамку; вызывается перед каждой отрисовкой окна и после нажатий пульта. */
     void update() {
         boolean show = compute();
-        if (show != shown || (show && !target.equals(getBounds()))) {
+        if (show != shown || (show && (!target.equals(getBounds()) || radius != drawnRadius))) {
             shown = show;
+            drawnRadius = radius;
             if (show) setBounds(target);
             invalidateSelf();
             root.invalidate();
@@ -71,6 +76,15 @@ final class FocusHighlighter extends Drawable implements
 
     private boolean compute() {
         if (root.isInTouchMode()) return false;
+        if (VirtualFocus.rect(root, tmp)) {
+            // Элемент Compose, выбранный «виртуальным фокусом» (строка новостей, рубрика, кнопка в карточке).
+            radius = shapeRadius(null, tmp.width(), tmp.height());
+            int pad = Math.round(3 * density);
+            tmp.inset(-pad, -pad);
+            radius += pad;
+            target.set(tmp);
+            return true;
+        }
         View f = root.findFocus();
         if (f == null || f == root || !f.isShown() || f.getWidth() == 0) return false;
         if (f instanceof SideRail) return false; // столбец вкладок рисует рамку сам
@@ -90,10 +104,45 @@ final class FocusHighlighter extends Drawable implements
         // элемента, видео). Карточка больше экрана (лента на широком телевизоре) рамку получает.
         if (tmp.width() >= root.getWidth() * 0.95f && tmp.height() >= root.getHeight() * 0.75f && isContainer(f)) return false;
 
-        int pad = Math.round(2 * density);
+        boolean whole = tmp.width() >= f.getWidth() - 2 && tmp.height() >= f.getHeight() - 2;
+        radius = shapeRadius(whole ? f : null, tmp.width(), tmp.height());
+        int pad = Math.round(3 * density);
         tmp.inset(-pad, -pad);
+        radius += pad;
         target.set(tmp);
         return true;
+    }
+
+    /**
+     * Скругление элемента: из контура view (Outline) или фона (GradientDrawable); если формы не узнать
+     * (Compose, касание-only элементы) — невысокие широкие элементы считаются «таблетками», как кнопки «Дзена».
+     */
+    private float shapeRadius(View v, int w, int h) {
+        float r = -1;
+        if (v != null) {
+            try {
+                android.view.ViewOutlineProvider p = v.getOutlineProvider();
+                if (p != null && v.getWidth() > 0) {
+                    outline.setEmpty();
+                    p.getOutline(v, outline);
+                    float or = outline.getRadius();
+                    if (or > 0) r = or;
+                }
+            } catch (Throwable ignored) {
+            }
+            if (r < 0 && v.getBackground() instanceof android.graphics.drawable.GradientDrawable) {
+                try {
+                    float gr = ((android.graphics.drawable.GradientDrawable) v.getBackground()).getCornerRadius();
+                    if (gr > 0) r = gr;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (r < 0) {
+            boolean pill = h <= 64 * density && w >= h * 1.6f;
+            r = pill ? h / 2f : 10 * density;
+        }
+        return Math.min(r, Math.min(w, h) / 2f);
     }
 
     private static final java.util.Map<Class<?>, Boolean> CONTAINERS = new java.util.WeakHashMap<>();
@@ -122,7 +171,7 @@ final class FocusHighlighter extends Drawable implements
 
     @Override public void draw(Canvas canvas) {
         if (!shown) return;
-        float r = 10 * density;
+        float r = Math.max(4 * density, radius);
         float o = outer.getStrokeWidth() / 2;
         draw.set(getBounds());
         draw.inset(o, o);

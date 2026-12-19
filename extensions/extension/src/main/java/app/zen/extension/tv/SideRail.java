@@ -99,7 +99,6 @@ final class SideRail extends View {
     private final Paint background = new Paint();
     private final Paint border = new Paint();
     private final Paint button = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint accent = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint focusRing = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint title = new TextPaint(Paint.ANTI_ALIAS_FLAG);
@@ -173,7 +172,6 @@ final class SideRail extends View {
 
         background.setColor(0xF0141418);
         border.setColor(0x33FFFFFF);
-        accent.setColor(0xFFFFFFFF);
         focusRing.setStyle(Paint.Style.STROKE);
         focusRing.setStrokeWidth(3 * density);
         focusRing.setColor(0xFF2F7BFF);
@@ -470,15 +468,8 @@ final class SideRail extends View {
             ring.inset(-o, -o);
             canvas.drawRoundRect(ring, radius + o, radius + o, focusRing);
         }
+        // Текущая вкладка отмечается только более светлой кнопкой и жирным шрифтом, без полоски.
         float textLeft = r.left + 18 * density;
-        if (active) {
-            // Метка текущей вкладки — полоска слева внутри кнопки.
-            accent.setColor(cursor ? 0xFF2F7BFF : 0xFFFFFFFF);
-            float bw = 4 * density;
-            RectF a = new RectF(r.left + 8 * density, r.top + r.height() * 0.25f, r.left + 8 * density + bw, r.bottom - r.height() * 0.25f);
-            canvas.drawRoundRect(a, bw / 2, bw / 2, accent);
-            textLeft += 4 * density;
-        }
         text.setTypeface(active || cursor ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         float size = Math.min(19 * density, r.height() * 0.42f);
         text.setTextSize(size);
@@ -530,6 +521,35 @@ final class SideRail extends View {
                 return true;
             default:
                 return false;
+        }
+    }
+
+    /** Номер текущей вкладки (−1 — неизвестно). */
+    int currentTab() {
+        try {
+            if (!canOpen()) return -1;
+            scan();
+            return current;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /** Переключиться на вкладку i (для «Назад»: возврат на «Главную»). */
+    boolean selectTab(int i) {
+        try {
+            if (!canOpen()) return false;
+            scan();
+            if (i < 0 || i >= tabs.size()) return false;
+            selected = i;
+            View focus = getRootView().findFocus();
+            returnFocus = new WeakReference<>(null);
+            activate();
+            if (focus != null && !focus.isAttachedToWindow()) container.requestFocus();
+            return true;
+        } catch (Throwable t) {
+            Log.e(TvMode.TAG, "select tab", t);
+            return false;
         }
     }
 
