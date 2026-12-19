@@ -1,6 +1,6 @@
 {
-  "created_at": "2026-12-19T06:50:00",
-  "description": "## [1.3.1](https://github.com/gomelbelarus/zen-morphe-patches/compare/v1.3.0...v1.3.1) (2026-12-19)\n\n### 🐛 Bug Fixes\n\n* 26.12.0 and 26.11.2 are supported versions ([dfb7ae9](https://github.com/gomelbelarus/zen-morphe-patches/commit/dfb7ae983d69afadad55b3807f7ff446a886dd64))\n* **TV mode:** side tab rail, external player, remote player controls, article scrolling, permissions ([d12eb04](https://github.com/gomelbelarus/zen-morphe-patches/commit/d12eb0415c4b7319f6302f76526cada790fb1608))",
+  "created_at": "2026-12-19T07:05:29",
+  "description": "## [1.3.1](https://github.com/gomelbelarus/zen-morphe-patches/compare/v1.3.0...v1.3.1) (2026-12-19)\n\n### 🐛 Bug Fixes\n\n* 26.12.0 and 26.11.2 are supported versions ([dfb7ae9](https://github.com/gomelbelarus/zen-morphe-patches/commit/dfb7ae983d69afadad55b3807f7ff446a886dd64))\n* **TV mode:** side tab rail, external player, remote player controls, article scrolling, permissions ([d12eb04](https://github.com/gomelbelarus/zen-morphe-patches/commit/d12eb0415c4b7319f6302f76526cada790fb1608))\n* **TV mode:** slide-out tab panel on Left, crash fixes ([80dd944](https://github.com/gomelbelarus/zen-morphe-patches/commit/80dd9449450309ff67ee600244f5c234a358235f))",
   "download_url": "https://github.com/gomelbelarus/zen-morphe-patches/releases/download/v1.3.1/patches-1.3.1.mpp",
   "signature_download_url": "",
   "version": "1.3.1",
