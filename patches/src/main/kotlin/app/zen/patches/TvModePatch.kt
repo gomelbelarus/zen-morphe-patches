@@ -28,6 +28,7 @@ private const val MAIN_ACTIVITY = "com.yandex.zen.ZenMainActivity"
 private const val MAIN_ACTIVITY_TYPE = "Lcom/yandex/zen/ZenMainActivity;"
 private const val DIALOG = "Landroid/app/Dialog;"
 private const val ACTIVITY = "Landroid/app/Activity;"
+private const val CONFIGURATION = "Landroid/content/res/Configuration;"
 private const val BANNER = "zen_tv_banner"
 
 @Suppress("unused")
@@ -65,6 +66,7 @@ val tvModePatch = patch(
         val orientationCallers = ArrayList<String>()
         val exoPlayerCandidates = ArrayList<Pair<String, String?>>()
         val basePlayerCandidates = ArrayList<String>()
+        val videoRootCandidates = ArrayList<String>()
         classDefForEach { classDef ->
             if (classDef.type.startsWith(EXTENSION_PACKAGE)) return@classDefForEach
             if (classDef.superclass == DIALOG) dialogs += classDef.type
@@ -72,6 +74,10 @@ val tvModePatch = patch(
             when (classDef.sourceFile) {
                 "ExoPlayerImpl.java" -> exoPlayerCandidates += classDef.type to classDef.superclass
                 "BasePlayer.java" -> basePlayerCandidates += classDef.type
+                "VideoFeedRootScreen.kt" -> if (classDef.methods.any { m ->
+                        m.parameterTypes.map { it.toString() } == listOf(CONFIGURATION) && m.returnType == "V" &&
+                            m.implementation != null && !AccessFlags.STATIC.isSet(m.accessFlags)
+                    }) videoRootCandidates += classDef.type
             }
             if (classDef.methods.any { method -> method.implementation?.instructions?.any(::isOrientationCall) == true }) {
                 orientationCallers += classDef.type
@@ -132,9 +138,30 @@ val tvModePatch = patch(
         //    в мини-окно поверх лаунчера и других приложений.
         val pipHooked = hookLeaveHint()
 
+        // 7. VideoFeedRootScreen: «Дзен» включает полный экран видео только при повороте в альбомную ориентацию,
+        //    а телевизор не поворачивается. Экземпляр экрана передаётся в TvPlayer, который вызывает его
+        //    onConfigurationChanged с альбомной ориентацией (как при повороте телефона).
+        var videoRootHooked = 0
+        videoRootCandidates.forEach { type ->
+            val rootClass = mutableClassDefBy(type)
+            rootClass.methods.filter { it.name == "<init>" && it.implementation != null }.forEach { ctor ->
+                // Сразу после вызова конструктора суперкласса: метки переходов не затрагиваются.
+                val superInit = ctor.instructions.indexOfFirst { insn ->
+                    (insn.opcode == Opcode.INVOKE_DIRECT || insn.opcode == Opcode.INVOKE_DIRECT_RANGE) &&
+                        insn.getReference<MethodReference>()?.let {
+                            it.name == "<init>" && it.definingClass == rootClass.superclass
+                        } == true
+                }.takeIf { it >= 0 }
+                if (superInit != null) {
+                    ctor.addInstructions(superInit + 1, "invoke-static {p0}, $TV_PLAYER->onVideoRoot(Ljava/lang/Object;)V")
+                    videoRootHooked++
+                }
+            }
+        }
+
         logger.info(
             "TV mode: hooked ${dialogs.size} dialog classes, $orientationCalls orientation calls, " +
-                "player=" + (playerHooked ?: "not found") + ", leaveHint=" + pipHooked,
+                "player=" + (playerHooked ?: "not found") + ", leaveHint=" + pipHooked + ", videoRoot=" + videoRootHooked,
         )
     }
 }

@@ -168,6 +168,7 @@ final class SideRail extends View {
         density = getResources().getDisplayMetrics().density;
         setVisibility(GONE);
         setFocusable(true);
+        setFocusableInTouchMode(true);
         setElevation(16 * density);
 
         background.setColor(0xF0141418);
@@ -180,6 +181,18 @@ final class SideRail extends View {
         title.setTextSize(14 * density);
         title.setColor(0x99FFFFFF);
         title.setTextAlign(Paint.Align.LEFT);
+    }
+
+    boolean isOpen() {
+        return getVisibility() == VISIBLE;
+    }
+
+    /** Почему панель сейчас не выдвигается (для журнала). */
+    String whyNot() {
+        if (!container.isShown()) return "экран вкладок скрыт";
+        if (bar.getVisibility() != VISIBLE) return "нижняя панель скрыта";
+        if (bar.getWidth() <= 0 || bar.getHeight() <= 0) return "нижняя панель не размечена";
+        return "неизвестно";
     }
 
     private boolean canOpen() {

@@ -183,6 +183,15 @@ final class RemoteKeys implements InvocationHandler {
             }
         }
         if (code == KeyEvent.KEYCODE_BACK && TvPlayer.onBrowsingBack(root, event)) return true;
+        if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                leftOpenedRail = event.getRepeatCount() == 0 && openRailFromEdge(root);
+                if (leftOpenedRail) return true;
+            } else if (event.getAction() == KeyEvent.ACTION_UP && leftOpenedRail) {
+                leftOpenedRail = false;
+                return true;
+            }
+        }
         if (VirtualFocus.onKey(root, event)) return true;
         if (code == KeyEvent.KEYCODE_BACK && onBack(root, event)) return true;
         if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
@@ -196,6 +205,35 @@ final class RemoteKeys implements InvocationHandler {
                 return true;
             }
         }
+        return false;
+    }
+
+    /** Стрелка влево открыла боковую панель: отпускание тоже поглощаем. */
+    private boolean leftOpenedRail;
+
+    /**
+     * Стрелка влево у левого края экрана (или когда ничего не выбрано) сразу выдвигает боковую панель —
+     * раньше приложения и выбора элементов Compose, которые иначе забирают нажатие (верх ленты).
+     * Карусель, которую ещё можно прокрутить влево, прокручивается как раньше.
+     */
+    private static boolean openRailFromEdge(View root) {
+        SideRail rail = SideRail.forRoot(root);
+        if (rail == null || rail.isOpen()) return false;
+        View focused = root.findFocus();
+        if (focused instanceof SideRail || TvPlayer.isViewerOpen(root)) return false;
+        android.graphics.Rect r = focusRect(root);
+        if (r != null) {
+            float density = root.getResources().getDisplayMetrics().density;
+            float edge = Math.max(64 * density, root.getWidth() * 0.12f);
+            if (r.left > edge) return false;
+            if (!VirtualFocus.isActive(root) && focused != null
+                    && scrollableAncestor(focused, false, -1, root.getWidth() * 0.9f) != null) return false;
+        }
+        if (rail.open(focused)) {
+            VirtualFocus.clear();
+            return true;
+        }
+        TvLog.add("Боковая панель не выдвинулась: " + rail.whyNot());
         return false;
     }
 

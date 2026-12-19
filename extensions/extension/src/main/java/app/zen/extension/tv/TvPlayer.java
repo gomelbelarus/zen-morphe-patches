@@ -70,7 +70,31 @@ public final class TvPlayer {
     private static boolean browsing;
     private static WeakReference<Object> browsingPlayer = new WeakReference<>(null);
 
+    /** Экраны VideoFeedRootScreen «Дзена» (переключают видео во весь экран по смене ориентации). */
+    private static final java.util.List<WeakReference<Object>> videoRoots = new java.util.ArrayList<>();
+    private static Method rootConfigMethod;
+
     private TvPlayer() {}
+
+    /** Из конструктора VideoFeedRootScreen. */
+    public static void onVideoRoot(Object screen) {
+        try {
+            synchronized (videoRoots) {
+                for (int i = videoRoots.size() - 1; i >= 0; i--) {
+                    if (videoRoots.get(i).get() == null) videoRoots.remove(i);
+                }
+                videoRoots.add(new WeakReference<>(screen));
+                while (videoRoots.size() > 6) videoRoots.remove(0);
+            }
+        } catch (Throwable t) {
+            Log.e(TvMode.TAG, "video root", t);
+        }
+    }
+
+    /** Открыт экран видео (слот video_viewer_container с крупным видео). */
+    static boolean isViewerOpen(View root) {
+        return viewerWasOpen && largestVideo(root, null) >= 0.2f;
+    }
 
     // ---------- вызывается из байткода ExoPlayerImpl ----------
 
@@ -483,10 +507,92 @@ public final class TvPlayer {
         setFullscreen(decor, true);
     }
 
-    private static void setFullscreen(View decor, boolean full) {
+    /**
+     * Во весь экран / обратно. «Дзен» переключает экран видео (вертикальный ↔ горизонтальный во весь экран)
+     * в VideoFeedRootScreen.onConfigurationChanged — ему передаётся «поворот» телевизора. Если экран не
+     * переключился — кнопка «развернуть» самого плеера (iv_expand).
+     */
+    private static void setFullscreen(final View decor, final boolean full) {
         Configuration cfg = new Configuration(decor.getResources().getConfiguration());
         cfg.orientation = full ? Configuration.ORIENTATION_LANDSCAPE : Configuration.ORIENTATION_PORTRAIT;
-        dispatchOrientation(decor, cfg, decor.getWidth() * decor.getHeight());
+        int roots = rotateVideoRoots(decor, cfg);
+        if (roots == 0) dispatchOrientation(decor, cfg, decor.getWidth() * decor.getHeight());
+        if (!full) return;
+        TvMode.MAIN.postDelayed(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (browsing || !decor.isAttachedToWindow()) return;
+                    float share = largestVideo(decor, null);
+                    if (share >= 0.85f || share < 0.05f) {
+                        TvLog.add("Во весь экран: " + (share >= 0.85f ? "да" : "видео нет") + " (экранов видео: " + roots + ")");
+                        return;
+                    }
+                    View scope = videoScope(decor);
+                    int id = decor.getResources().getIdentifier("iv_expand", "id", decor.getContext().getPackageName());
+                    View expand = id != 0 && scope != null ? findById(scope, id) : null;
+                    boolean clicked = expand != null && expand.performClick();
+                    TvLog.add("Во весь экран: кнопка «развернуть» — " + (expand == null ? "не найдена" : clicked ? "нажата" : "не нажалась"));
+                } catch (Throwable t) {
+                    Log.w(TvMode.TAG, "fullscreen check", t);
+                }
+            }
+        }, 900);
+    }
+
+    /** onConfigurationChanged экранов видео «Дзена», которые сейчас на экране. Возвращает их число. */
+    private static int rotateVideoRoots(View decor, Configuration cfg) {
+        java.util.List<Object> live = new java.util.ArrayList<>();
+        synchronized (videoRoots) {
+            for (WeakReference<Object> ref : videoRoots) {
+                Object o = ref.get();
+                if (o != null) live.add(o);
+            }
+        }
+        java.util.List<Object> shown = new java.util.ArrayList<>();
+        for (Object o : live) if (screenShown(o, decor)) shown.add(o);
+        if (shown.isEmpty() && !live.isEmpty()) shown.add(live.get(live.size() - 1));
+        int n = 0;
+        for (Object screen : shown) {
+            try {
+                Method m = rootConfigMethod;
+                if (m == null || m.getDeclaringClass() != screen.getClass()) {
+                    m = null;
+                    for (Method x : screen.getClass().getDeclaredMethods()) {
+                        Class<?>[] p = x.getParameterTypes();
+                        if (p.length == 1 && p[0] == Configuration.class && x.getReturnType() == void.class
+                                && !Modifier.isStatic(x.getModifiers())) {
+                            m = x;
+                            break;
+                        }
+                    }
+                    if (m == null) continue;
+                    m.setAccessible(true);
+                    rootConfigMethod = m;
+                }
+                m.invoke(screen, cfg);
+                n++;
+            } catch (Throwable t) {
+                Log.w(TvMode.TAG, "video root rotate", t);
+                TvLog.add("Экран видео: ошибка поворота — " + t.getClass().getSimpleName());
+            }
+        }
+        return n;
+    }
+
+    /** У экрана «Дзена» есть view, которая сейчас показана в этом окне. */
+    private static boolean screenShown(Object screen, View decor) {
+        for (Class<?> c = screen.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Field f : c.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers()) || !View.class.isAssignableFrom(f.getType())) continue;
+                try {
+                    f.setAccessible(true);
+                    Object v = f.get(screen);
+                    if (v instanceof View && ((View) v).isShown() && ((View) v).getRootView() == decor) return true;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return false;
     }
 
     private static void dispatchOrientation(View v, Configuration cfg, int windowArea) {
@@ -576,8 +682,8 @@ public final class TvPlayer {
                 }
                 if (event.getAction() != KeyEvent.ACTION_UP) return false;
                 // Сначала «Назад» обрабатывает приложение (выход из полного экрана), затем, если
-                // плеер ещё открыт, — ещё раз, чтобы закрыть его.
-                closeAfterBack(activity, 2);
+                // плеер ещё открыт, — ещё раз, чтобы закрыть его. Закрытое видео ставится на паузу.
+                closeAfterBack(activity, active.get(), 2);
                 return false;
             }
             default:
@@ -585,21 +691,39 @@ public final class TvPlayer {
         }
     }
 
-    private static void closeAfterBack(final Activity activity, final int attempts) {
-        if (attempts <= 0) return;
+    private static void closeAfterBack(final Activity activity, final Object player, final int attempts) {
         TvMode.MAIN.postDelayed(new Runnable() {
             @Override public void run() {
                 try {
-                    if (activity.isFinishing() || TvMode.resumedActivity() != activity) return;
                     View root = activity.getWindow().peekDecorView();
-                    if (root == null || !isPlayerMode(root)) return;
-                    activity.onBackPressed();
-                    closeAfterBack(activity, attempts - 1);
+                    boolean open = root != null && !activity.isFinishing() && isPlayerMode(root);
+                    if (open && attempts > 0 && TvMode.resumedActivity() == activity) {
+                        activity.onBackPressed();
+                        closeAfterBack(activity, player, attempts - 1);
+                        return;
+                    }
+                    if (!open) stopClosed(player);
                 } catch (Throwable t) {
                     Log.w(TvMode.TAG, "back", t);
                 }
             }
         }, 650);
+    }
+
+    /** Плеер закрыт «Назад», а видео продолжает играть (мини-плеер, фон) — пауза. */
+    private static void stopClosed(final Object player) {
+        if (player == null) return;
+        browsing = false;
+        fullscreenDoneFor = null;
+        PlayerPanel.hide();
+        onPlayer(new Runnable() {
+            @Override public void run() {
+                reflect(player.getClass());
+                invoke(pauseMethod, player);
+            }
+        });
+        if (active.get() == player) playWhenReady = false;
+        TvLog.add("Плеер закрыт — видео остановлено");
     }
 
     // ---------- поиск view ----------
