@@ -11,8 +11,8 @@
 
 <p align="center">
   <a href="https://github.com/gomelbelarus/zen-morphe-patches/stargazers"><img src="https://img.shields.io/github/stars/gomelbelarus/zen-morphe-patches?label=STARS&style=flat-square&color=D4A72C" alt="Stars"></a>
-  <img src="https://img.shields.io/badge/PATCHES-9-D05A9B?style=flat-square" alt="Patches">
-  <img src="https://img.shields.io/badge/STATUS-EXPERIMENTAL-E5534B?style=flat-square" alt="Experimental">
+  <img src="https://img.shields.io/badge/PATCHES-10-D05A9B?style=flat-square" alt="Patches">
+  <img src="https://img.shields.io/badge/STATUS-STABLE-2EA043?style=flat-square" alt="Stable">
 </p>
 
 <p align="center">
@@ -35,10 +35,10 @@
 **фингерпринтами** (по строкам, именам исходных файлов и сигнатурам), а не по обфусцированным
 именам вроде `PP/i` или `HC/n`, поэтому патчи переживут обновления при небольших изменениях кода.
 
-> [!WARNING]
-> **Версии 1.x — experimental.** Все патчи помечены как экспериментальные: в Morphe Manager
-> у них значок «Экспериментальный». Патчи применяются без ошибок, а результат проверен
-> разбором APK. Однако на устройстве сборка ещё не обкатана.
+> [!NOTE]
+> Поддерживаемые версии — **26.12.0** и **26.11.2**: на них Morphe Manager патчит без предупреждений.
+> Другие версии помечены как экспериментальные: перед патчингом появится окно «Неподдерживаемая версия».
+> Патч **TV mode** пока экспериментальный (см. Known issues).
 
 **Автор:** Айфона нет · [профиль на 4PDA](https://4pda.to/forum/index.php?showuser=1696789) · Telegram: [@DroidModded](https://t.me/DroidModded)
 
@@ -67,14 +67,14 @@ Morphe Manager сам скачивает последний релиз (`patches
 
 ## 🩹 Patches list
 
-> [v1.3.0](https://github.com/gomelbelarus/zen-morphe-patches/releases/tag/v1.3.0) · `main` · **10 patches** · [Full details](PATCHES.md)
+> [v1.3.1](https://github.com/gomelbelarus/zen-morphe-patches/releases/tag/v1.3.1) · `main` · **10 patches** · [Full details](PATCHES.md)
 
 <details>
 <summary><strong>Дзен</strong> · 10 patches</summary>
 
 🎯 **Supported versions:**
 
-`26.12.0` (experimental) · `26.11.2` (experimental)
+`26.12.0` · `26.11.2` · другие версии (experimental)
 
 ---
 

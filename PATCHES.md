@@ -1,12 +1,12 @@
 # Patches
 
-> Generated from `patches-list.json` — **v1.3.0** (`main`) · **10 patches** across **1 app** · back to [README](README.md)
+> Generated from `patches-list.json` — **v1.3.1** (`main`) · **10 patches** across **1 app** · back to [README](README.md)
 
 ---
 
 ## Дзен (ru.zen.android)
 
-**Supported versions:** `experimental 26.12.0` `experimental 26.11.2`
+**Supported versions:** `26.12.0` `26.11.2`
 
 | Patch | Details |
 |---|---|
